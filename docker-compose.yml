@@ -38,6 +38,11 @@ services:
       HTTPS: "${HTTPS}"
     volumes:
       - uploads:/app/uploads
+      # SSL certificate and key, read-only. Not baked into the image (see
+      # .dockerignore). If ssl/ has no certificate, the app serves plain HTTP.
+      # "z" lets the container read it on SELinux hosts such as RHEL; it is
+      # ignored elsewhere.
+      - ./ssl:/app/ssl:ro,z
     depends_on:
       db:
         condition: service_healthy

@@ -99,7 +99,7 @@ def _safe_upload_path(filename: str) -> Path:
         raise HTTPException(status_code=400, detail="Invalid file path")
     return path
 
-app = FastAPI(title="C&R Vault", version="1.7.1")
+app = FastAPI(title="C&R Vault", version="1.7.2")
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 

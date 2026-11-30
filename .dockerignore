@@ -1,0 +1,25 @@
+# C&R Vault - Docker build context allow-list
+#
+# Everything is excluded by default, and only what the web image needs at
+# runtime is let back in. Secrets (.env, SSL keys), inventory data (SQL dumps,
+# data-correction scripts, CSVs, backups) and anything else that happens to
+# sit in the project folder can never be baked into the image.
+#
+# The SSL certificate is not copied into the image either; docker-compose.yml
+# mounts ./ssl read-only at /app/ssl instead.
+#
+# If a new runtime file is added, it must be allowed here or the image will
+# not contain it.
+
+*
+
+!requirements.txt
+!app/
+!CR_Vault_User_Manual.pdf
+
+# Never copy uploaded files or Python caches, even from inside app/
+app/static/uploads/*
+!app/static/uploads/.gitkeep
+**/__pycache__
+**/*.pyc
+**/*.pyo

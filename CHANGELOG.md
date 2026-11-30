@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.7.2] - 2026-11-30
+
+### Security
+- **Secrets and data are no longer baked into the Docker image.** The
+  Dockerfile's `COPY . .` used to copy the whole project folder into the web
+  image, including `.env` (database password, `SECRET_KEY`, admin password),
+  the SSL private key, and any inventory SQL, backups or CSVs left in the
+  folder. A new `.dockerignore` excludes everything by default and lets in
+  only `app/`, `requirements.txt` and the user manual.
+
+### Changed
+- **The SSL certificate is now mounted instead of copied.** `docker-compose.yml`
+  mounts `./ssl` read-only at `/app/ssl`. Keep `localhost.crt` and
+  `localhost.key` in the `ssl/` folder as before; no other change is needed.
+  If the folder has no certificate, the app serves plain HTTP, as before.
+
+### Upgrading
+- Before rebuilding, confirm that `ssl/localhost.crt` and `ssl/localhost.key`
+  exist in the project folder on the server. Then run
+  `docker compose up -d --build`.
+- Older images still contain the copied secrets. After upgrading, remove them
+  with `docker image prune`. If an older image was ever copied, pushed or
+  shared, treat the secrets in it as exposed:
+  - Change `SECRET_KEY` in `.env`. This signs everyone out.
+  - Change the admin password in the app (Settings -> Profile).
+    `ADMIN_PASSWORD` in `.env` only applies when the first admin is created.
+  - To change the database password, run
+    `docker compose exec db psql -U crvault -c "ALTER USER crvault PASSWORD '...';"`
+    first, then set the same value as `DB_PASSWORD` in `.env`. Postgres only
+    reads `.env` when the database is first created, so changing `.env` alone
+    locks the app out of its database.
+
+---
+
 ## [1.7.1] - 2026-11-30
 
 ### Security
