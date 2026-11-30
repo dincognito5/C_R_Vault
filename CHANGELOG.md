@@ -45,13 +45,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 - **`.gitignore` now keeps inventory data out of source control.** Added
-  exclusions for the one-off data-correction scripts (`crvault_values_*.sql`,
-  `crvault_migration.sql`, `crvault_add_and_renumber.sql`), database dumps
-  (`crvault_db_*.sql`), backup and release zips, CSV/spreadsheet files (ATF FFL
-  directory, collection-list exports, imports), legacy SQLite databases, any
-  `.env.*` variant, everything in `ssl/` except its README, and files in
-  `app/static/uploads/`. The bundled `crvault_add_*.sql` schema migrations are
-  still tracked.
+  exclusions for all `.sql` files (data-correction scripts and database dumps
+  hold real inventory data), backup and release zips, CSV/spreadsheet files
+  (ATF FFL directory, collection-list exports, imports), legacy SQLite
+  databases, any `.env.*` variant, everything in `ssl/` except its README, and
+  files in `app/static/uploads/`. The `crvault_add_*.sql` schema migrations are
+  also kept out of the repository and ship in release zips only.
+- Local development files (Claude Code notes, virtualenvs, test caches,
+  `docker-compose.override.yml`, logs) are ignored as well.
 
 ### Fixed
 - README showed version 1.1.0 and referred to Rocky Linux; it now shows the
