@@ -23,10 +23,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - Source file headers, `NOTICE`, and the README license section are updated.
 - Copies distributed before this release remain available under CC BY-NC-SA
   4.0 to the people who received them.
+- **Setup Guide and User Manual regenerated** with the new license and
+  version. The Setup Guide's file reference now covers `.dockerignore` and the
+  read-only `ssl/` mount from 1.7.2.
 
-### Known issues
-- `CR_Vault_Setup_Guide.pdf` still refers to the old license until the guide
-  is regenerated.
+### Added
+- **PDF build scripts in `docs/`** (`gen_setup.py`, `gen_manual.py`). They
+  were recovered from the original development history, where they were never
+  saved. Before regenerating, they were checked to reproduce the 1.7.0 PDFs
+  with identical text. They now read the version from `VERSION` and write
+  the PDFs to the project root. Run `python docs/gen_setup.py` and
+  `python docs/gen_manual.py` (requires `reportlab`).
+
+### Fixed
+- Long table cells in the Setup Guide ran past the right margin, some almost
+  off the page (OS support table and file reference). Table cells now wrap in
+  both PDFs.
 
 ---
 
