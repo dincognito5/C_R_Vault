@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Individuals{% endblock %}
+{% block page_title %}Individuals{% endblock %}
+{% block topbar_actions %}<a href="/individuals/new" class="btn btn-primary">+ Add Individual</a>{% endblock %}
+{% block content %}
+<form method="get" action="/individuals" class="search-bar">
+    <input type="text" name="q" value="{{ q }}" placeholder="Search name, DL number…">
+    <button type="submit" class="btn btn-secondary btn-sm">Search</button>
+    <span class="text-muted" style="font-size:12px;">{{ people|length }} individual{{ 's' if people|length != 1 }}</span>
+</form>
+<div class="card">
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Name</th>
+                    <th>Date of Birth</th>
+                    <th>Phone</th>
+                    <th>City / State</th>
+                    <th>DL Number</th>
+                    <th>Files</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for ind in people %}
+                <tr>
+                    <td><a href="/individuals/{{ ind.id }}" class="text-accent">{{ ind.last_name }}, {{ ind.first_name }}{% if ind.middle_name %} {{ ind.middle_name }}{% endif %}</a></td>
+                    <td>{{ ind.date_of_birth.strftime('%m/%d/%Y') if ind.date_of_birth else '—' }}</td>
+                    <td>{{ ind.phone | phone or '—' }}</td>
+                    <td>{{ ind.city or '' }}{% if ind.city and ind.state %}, {% endif %}{{ ind.state or '' }}</td>
+                    <td class="mono">{{ ind.dl_number or '—' }} {% if ind.dl_state %}({{ ind.dl_state }}){% endif %}</td>
+                    <td>{{ ind.attachments|length }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="6" style="text-align:center;padding:30px;color:var(--muted);">No individuals yet. <a href="/individuals/new" class="text-accent">Add one →</a></td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

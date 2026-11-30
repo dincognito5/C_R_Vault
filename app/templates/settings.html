@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block page_title %}Settings{% endblock %}
+{% block content %}
+
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px;">
+
+    <a href="/settings/profile" style="text-decoration: none;">
+        <div class="card" style="cursor: pointer; transition: border-color 0.15s;" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">
+            <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 10px;">
+                <span style="font-size: 28px;">👤</span>
+                <div class="card-title">My Profile</div>
+            </div>
+            <p class="text-muted" style="font-size: 13px; line-height: 1.5;">
+                Update your display name, C&amp;R license number, and change your login password.
+            </p>
+        </div>
+    </a>
+
+    {% if user.role == 'admin' %}
+    <a href="/settings/users" style="text-decoration: none;">
+        <div class="card" style="cursor: pointer; transition: border-color 0.15s;" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">
+            <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 10px;">
+                <span style="font-size: 28px;">👥</span>
+                <div class="card-title">User Profiles</div>
+            </div>
+            <p class="text-muted" style="font-size: 13px; line-height: 1.5;">
+                Manage user accounts. Add users with read-only or read/write access.
+            </p>
+        </div>
+    </a>
+    {% endif %}
+
+    {% if user.role == 'admin' %}
+    <a href="/settings/backup" style="text-decoration: none;">
+        <div class="card" style="cursor: pointer; transition: border-color 0.15s;" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">
+            <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 10px;">
+                <span style="font-size: 28px;">🗄</span>
+                <div class="card-title">Backup &amp; Export</div>
+            </div>
+            <p class="text-muted" style="font-size: 13px; line-height: 1.5;">
+                Download database backups and full archives. Restore from a previous backup.
+            </p>
+        </div>
+    </a>
+    <a href="/settings/ffl-directory" style="text-decoration: none;">
+        <div class="card" style="cursor: pointer; transition: border-color 0.15s;" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">
+            <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 10px;">
+                <span style="font-size: 28px;">📋</span>
+                <div class="card-title">FFL Directory</div>
+            </div>
+            <p class="text-muted" style="font-size: 13px; line-height: 1.5;">
+                Import the ATF monthly FFL database to enable auto-lookup when adding dealers.
+            </p>
+        </div>
+    </a>
+    <a href="/settings/audit" style="text-decoration: none;">
+        <div class="card" style="cursor: pointer; transition: border-color 0.15s;" onmouseover="this.style.borderColor='var(--accent)'" onmouseout="this.style.borderColor='var(--border)'">
+            <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 10px;">
+                <span style="font-size: 28px;">📜</span>
+                <div class="card-title">Audit Log</div>
+            </div>
+            <p class="text-muted" style="font-size: 13px; line-height: 1.5;">
+                Review logins, failed attempts, and all create, update, and delete activity across the system.
+            </p>
+        </div>
+    </a>
+    {% endif %}
+
+    <div class="card" style="opacity: 0.4; cursor: not-allowed;">
+        <div style="display: flex; align-items: center; gap: 14px; margin-bottom: 10px;">
+            <span style="font-size: 28px;">⚙</span>
+            <div class="card-title">Preferences</div>
+        </div>
+        <p class="text-muted" style="font-size: 13px; line-height: 1.5;">
+            Application preferences and display options.
+            <br><em style="font-size: 11px;">(Coming soon)</em>
+        </p>
+    </div>
+
+</div>
+{% endblock %}

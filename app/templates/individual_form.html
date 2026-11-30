@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% set is_edit = individual is not none %}
+{% block title %}{% if is_edit %}Edit {{ individual.first_name }} {{ individual.last_name }}{% else %}Add Individual{% endif %}{% endblock %}
+{% block page_title %}{% if is_edit %}Edit Individual{% else %}Add Individual{% endif %}{% endblock %}
+{% block topbar_actions %}
+    {% if is_edit %}
+        <a href="/individuals/{{ individual.id }}" class="btn btn-secondary">← Cancel</a>
+    {% else %}
+        <a href="/individuals" class="btn btn-secondary">← Back</a>
+    {% endif %}
+{% endblock %}
+
+{% set states = ['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'] %}
+
+{% block content %}
+<form method="post" action="{% if is_edit %}/individuals/{{ individual.id }}/edit{% else %}/individuals/new{% endif %}">
+    <div class="form-section">
+        <div class="form-section-title">Personal Information</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>First Name *</label>
+                <input type="text" name="first_name" required
+                       value="{{ individual.first_name if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Middle Name</label>
+                <input type="text" name="middle_name"
+                       value="{{ individual.middle_name or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Last Name *</label>
+                <input type="text" name="last_name" required
+                       value="{{ individual.last_name if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Date of Birth</label>
+                <input type="date" name="date_of_birth"
+                       value="{{ individual.date_of_birth.isoformat() if (is_edit and individual.date_of_birth) else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Phone</label>
+                <input type="tel" name="phone"
+                       value="{{ individual.phone or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Email</label>
+                <input type="email" name="email"
+                       value="{{ individual.email or '' if is_edit else '' }}">
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div class="form-section-title">Address</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Address Line 1</label>
+                <input type="text" name="address_line1"
+                       value="{{ individual.address_line1 or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Address Line 2</label>
+                <input type="text" name="address_line2"
+                       value="{{ individual.address_line2 or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>City</label>
+                <input type="text" name="city"
+                       value="{{ individual.city or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>State</label>
+                <select name="state">
+                    <option value="">— Select —</option>
+                    {% for s in states %}
+                    <option value="{{ s }}" {% if is_edit and individual.state == s %}selected{% endif %}>{{ s }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>ZIP Code</label>
+                <input type="text" name="zip_code"
+                       value="{{ individual.zip_code or '' if is_edit else '' }}">
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div class="form-section-title">Identification</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Driver's License Number</label>
+                <input type="text" name="dl_number" placeholder="DL number as printed"
+                       value="{{ individual.dl_number or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>DL Issuing State</label>
+                <select name="dl_state">
+                    <option value="">— Select —</option>
+                    {% for s in states %}
+                    <option value="{{ s }}" {% if is_edit and individual.dl_state == s %}selected{% endif %}>{{ s }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>DL Expiration Date</label>
+                <input type="date" name="dl_expiration"
+                       value="{{ individual.dl_expiration.isoformat() if (is_edit and individual.dl_expiration) else '' }}">
+            </div>
+            <div class="form-group full">
+                <label>Notes</label>
+                <textarea name="notes" placeholder="Any notes…">{{ individual.notes or '' if is_edit else '' }}</textarea>
+            </div>
+        </div>
+    </div>
+
+    <div style="display: flex; gap: 12px;">
+        <button type="submit" class="btn btn-primary">
+            {% if is_edit %}Save Changes{% else %}Save Individual{% endif %}
+        </button>
+        {% if is_edit %}
+        <a href="/individuals/{{ individual.id }}" class="btn btn-secondary">Cancel</a>
+        {% else %}
+        <a href="/individuals" class="btn btn-secondary">Cancel</a>
+        {% endif %}
+    </div>
+</form>
+{% endblock %}

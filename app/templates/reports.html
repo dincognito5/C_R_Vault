@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Reports{% endblock %}
+{% block page_title %}Reports{% endblock %}
+{% block content %}
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+
+    <div class="card">
+        <div class="card-title" style="margin-bottom: 6px;">ATF A&amp;D Record</div>
+        <p class="text-muted" style="font-size: 13px; margin-bottom: 16px; line-height: 1.5;">
+            Generates a bound book-style Acquisition &amp; Disposition record as required by 27 CFR 478.125.
+            Includes all ATF-required fields for each firearm.
+        </p>
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div>
+                <div class="form-section-title" style="font-size: 12px; margin-bottom: 8px;">All Firearms</div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <a href="/reports/ad-record?include_disposed=true&filter_type=all" class="btn btn-primary">📋 Full A&amp;D (Active + Disposed)</a>
+                    <a href="/reports/ad-record?include_disposed=false&filter_type=all" class="btn btn-secondary">📋 Active Only</a>
+                </div>
+            </div>
+            <div>
+                <div class="form-section-title" style="font-size: 12px; margin-bottom: 8px;">By Category</div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <a href="/reports/ad-record?include_disposed=true&filter_type=cr" class="btn btn-secondary">📋 C&amp;R Only</a>
+                    <a href="/reports/ad-record?include_disposed=true&filter_type=nfa" class="btn btn-secondary">📋 NFA Only</a>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <div class="card-title" style="margin-bottom: 6px;">Insurance Valuation Report</div>
+        <p class="text-muted" style="font-size: 13px; margin-bottom: 16px; line-height: 1.5;">
+            Generates a detailed valuation report for insurance purposes. Includes acquisition prices,
+            current estimated values, and collection totals.
+        </p>
+        <a href="/reports/insurance" class="btn btn-primary">🛡 Generate Insurance Report</a>
+    </div>
+
+</div>
+
+<div class="card" style="margin-top: 20px;">
+    <div class="card-title" style="margin-bottom: 6px;">Shareable Collection List</div>
+    <p class="text-muted" style="font-size: 13px; margin-bottom: 14px; line-height: 1.5;">
+        A simple list to share with other collectors: manufacturer, model, type, and caliber,
+        plus any extras you tick below. <strong>Never includes</strong> serial numbers, values,
+        prices, where or when items were acquired or disposed, storage location, or notes.
+    </p>
+    <form method="get" action="/reports/share-list">
+        <div class="form-section-title" style="font-size: 12px; margin-bottom: 8px;">Also include</div>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 14px;">
+            {% for key, label in [('country','Country'), ('year','Year'), ('action','Action'),
+                                  ('barrel','Barrel length'), ('condition','Condition'),
+                                  ('cr','C&amp;R flag'), ('nfa','NFA flag'), ('item','Item #')] %}
+            <label class="checkbox-row" style="color: var(--muted); font-size: 13px; text-transform: none; letter-spacing: 0; cursor: pointer;">
+                <input type="checkbox" name="cols" value="{{ key }}"
+                       {% if key in ['country', 'year'] %}checked{% endif %}>
+                {{ label|safe }}
+            </label>
+            {% endfor %}
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end;">
+            <div class="form-group" style="margin: 0;">
+                <label>Format</label>
+                <select name="fmt">
+                    <option value="csv">CSV (spreadsheet)</option>
+                    <option value="text">Plain text</option>
+                </select>
+            </div>
+            <div class="form-group" style="margin: 0;">
+                <label>Firearms</label>
+                <select name="include_disposed">
+                    <option value="false">Active only</option>
+                    <option value="true">Include disposed</option>
+                </select>
+            </div>
+            <button type="submit" class="btn btn-primary">&#128203; Download List</button>
+        </div>
+    </form>
+</div>
+
+<div class="card" style="margin-top: 20px;">
+    <div class="card-title" style="margin-bottom: 10px;">Notes on Reports</div>
+    <ul style="font-size: 13px; color: var(--muted); line-height: 2; padding-left: 20px;">
+        <li>The A&amp;D Record and Insurance Report are generated as PDF files (requires WeasyPrint installed on the server).</li>
+        <li>The Shareable Collection List downloads as CSV or plain text and is sorted by manufacturer and model.</li>
+        <li>The A&amp;D Record is sorted by item number to match a bound book format.</li>
+        <li>ATF regulations require C&amp;R collectors to maintain an A&amp;D record — consult ATF guidance for your specific requirements.</li>
+        <li>Insurance report values are owner-estimated unless a formal appraisal is noted.</li>
+        <li>Always verify that generated reports meet current ATF requirements before relying on them for compliance.</li>
+    </ul>
+</div>
+{% endblock %}

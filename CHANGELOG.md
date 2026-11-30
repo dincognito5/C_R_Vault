@@ -1,0 +1,360 @@
+# Changelog
+
+All notable changes to C&R Vault are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/),
+and this project adheres to [Semantic Versioning](https://semver.org/).
+
+---
+
+## [1.7.1] - 2026-11-30
+
+### Security
+- **`.gitignore` now keeps inventory data out of source control.** Added
+  exclusions for the one-off data-correction scripts (`crvault_values_*.sql`,
+  `crvault_migration.sql`, `crvault_add_and_renumber.sql`), database dumps
+  (`crvault_db_*.sql`), backup and release zips, CSV/spreadsheet files (ATF FFL
+  directory, collection-list exports, imports), legacy SQLite databases, any
+  `.env.*` variant, everything in `ssl/` except its README, and files in
+  `app/static/uploads/`. The bundled `crvault_add_*.sql` schema migrations are
+  still tracked.
+
+### Fixed
+- README showed version 1.1.0 and referred to Rocky Linux; it now shows the
+  current version and says RHEL.
+- The 1.4.4 changelog entry contained literal `—` escape text instead of
+  dashes.
+
+---
+
+## [1.7.0] - 2026-11-12
+
+### Added
+- **Shareable Collection List** (Reports page). Downloads a list of firearms
+  for sharing with other collectors, as CSV (opens in Excel) or plain text.
+  Always includes manufacturer, model, type, and caliber; optional extras are
+  country, year, action, barrel length, condition, C&R flag, NFA flag, and item
+  number (country and year are pre-selected). Active only by default, with an
+  option to include disposed firearms. Sorted by manufacturer and model.
+  - Built from a fixed allow-list of fields: serial numbers, values, prices,
+    acquisition/disposition details, dates, storage location, notes, and NFA
+    tax/trust details can never appear in the output, whatever the request asks
+    for.
+  - Each download is recorded in the audit log (action `export`) with the format,
+    item count, and columns included.
+
+---
+
+## [1.6.1] - 2026-10-22
+
+### Added
+- **Automatic schema updates at startup.** In addition to creating missing
+  tables, the application now adds any columns that the code expects but the
+  database lacks, using `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`. New releases
+  that add columns no longer require applying a SQL migration before deploying,
+  and skipping one can no longer prevent the web server from starting. Each
+  added column is reported in the startup log (`[crvault] schema: added column
+  ...`).
+  - Strictly additive: existing columns and data are never dropped, renamed, or
+    retyped. Added columns are nullable; foreign keys and indexes on added
+    columns are not created automatically (a release needing them still ships a
+    SQL migration).
+
+### Fixed
+- Upgrading to 1.6.0 without first applying `crvault_add_user_license.sql`
+  stopped the web server from starting (the startup user check failed on the
+  missing `users.license_expiration` column). 1.6.1 adds the column
+  automatically.
+
+### Changed
+- Setup Guide and User Manual updated: migrations are described as automatic,
+  and the bundled `.sql` files as optional and safe to re-run.
+
+---
+
+## [1.6.0] - 2026-10-22
+
+### Added
+- **Own-license expiration and renewal history.** The profile page has a new
+  License Expiration field. When your C&R / FFL license number or expiration
+  changes, the previous values are recorded automatically in a new
+  `user_license_history` table and listed in a "License History" section on the
+  profile page. A first-time entry is not treated as a renewal.
+- **Dashboard license reminder.** When your license expires within 90 days, a
+  warning banner appears on the dashboard; once expired, it turns red. The banner
+  links to the profile page for updating the license after renewal.
+- **Profile changes are now audited.** Saving the profile writes an audit entry
+  noting license number and expiration changes (old -> new). Password changes are
+  logged as "password changed" with no password data recorded. Previously profile
+  saves were not audited at all.
+
+### Migration
+- Apply `crvault_add_user_license.sql` **before** deploying v1.6.0 code. It adds
+  the `users.license_expiration` column; the new code reads that column on login,
+  so running the new code without the migration prevents logging in.
+
+---
+
+## [1.5.1] - 2026-10-22
+
+### Fixed
+- **Applying a SQL patch via the web UI reported "name 'db' is not defined".**
+  The patch route logged an audit entry on success but its signature was missing
+  the database dependency, raising a NameError after the SQL had already run. The
+  patch's SQL executed and committed regardless (it runs through psql in a
+  separate process), so affected migrations were in fact applied despite the error
+  message; this fix makes the route report success correctly and record the audit
+  entry. Added the missing `db` dependency.
+
+---
+
+## [1.5.0] - 2026-10-18
+
+### Added
+- **FFL license renewal tracking.** When an FFL dealer's license number or
+  expiration date changes on edit, the previous number and expiration are
+  recorded automatically in a new `ffl_license_history` table. The FFL detail
+  page shows a "License Renewal History" section listing the full chain of prior
+  license numbers with the dates they were recorded. Requires the
+  `crvault_add_ffl_history.sql` migration.
+- **FFL directory merge import.** The ATF directory import now offers two modes:
+  **Merge** (default) adds new dealers and updates existing ones by FFL number
+  while keeping entries not present in the uploaded file, and **Replace** clears
+  the directory first for a clean monthly refresh. Previously every import
+  wiped and reloaded the whole directory.
+
+### Changed
+- The directory import now reports added/updated/skipped counts (merge) or
+  imported/skipped counts (replace).
+
+### Migration
+- Apply `crvault_add_ffl_history.sql` (Settings -> Backup & Restore -> Apply SQL
+  Patch) before using renewal tracking. Safe to run more than once.
+
+---
+
+## [1.4.4] - 2026-10-18
+
+### Added
+- **"Disposed Only" firearms view.** The firearms list's disposition control is
+  now a three-way Status dropdown — Active Only (default), Disposed Only, and
+  All (incl. Disposed) — replacing the previous Show Disposed checkbox. This
+  makes it possible to view disposed firearms on their own.
+- **Clickable dashboard stat cards.** The Active Firearms, C&R Items, NFA Items,
+  and Disposed cards on the dashboard are now links that open the firearms list
+  pre-filtered to match the card (e.g. clicking Disposed opens the list showing
+  only disposed firearms).
+
+### Changed
+- The firearms list `show_disposed=true/false` query parameter was replaced by
+  `disposition=active|disposed|all`. Old bookmarks using `show_disposed` fall
+  back to the default Active Only view.
+
+---
+
+## [1.4.3] - 2026-06-09
+
+### Fixed
+- **Deleting a firearm returned HTTP 500.** The delete route called the audit
+  logger with a request reference that was never declared as a parameter,
+  raising a NameError at runtime. The delete failed before committing, so no
+  records were partially removed. Added the missing parameter. This bug was
+  present since 1.4.0 and only affected firearm deletion.
+
+### Added
+- **Audit coverage for FFL and Individual records.** Creating, editing, and
+  deleting FFL dealers and individuals is now recorded in the audit log, matching
+  the existing coverage for firearms and users. Previously these actions were not
+  logged.
+
+---
+
+## [1.4.2] - 2026-06-09
+
+### Added
+- **Audit log filtering.** The Audit Log page now has a date-range filter
+  (from / to, inclusive) and a row-limit selector (100 / 500 / 1000 / All) in
+  addition to the existing action-type filter. All filters combine.
+
+### Changed
+- **Mobile polish.** On phones (≤480px), detail-page action buttons
+  (PDF Summary, Edit, Delete, Back) collapse to icon-only to stop them wrapping
+  awkwardly, and detail pages drop to a single readable column (including the
+  NFA and disposition sections). The ≤380px breakpoint now also tightens stat
+  cards and shrinks firearm-card thumbnails.
+- Standardized the Edit / Delete / Back icons on the FFL and Individual detail
+  pages to match the firearm detail page (replacing literal emoji with
+  consistent glyphs).
+
+---
+
+## [1.4.1] - 2026-06-09
+
+### Changed
+- **Mobile firearms list.** On screens 768px and narrower, the firearms table
+  is replaced by a stacked card layout — each firearm shows its photo, item
+  number, manufacturer/model, serial, type, caliber, status/NFA/C&R badges, and
+  price, with the whole card tappable. Eliminates horizontal scrolling on phones.
+  Tablet and desktop continue to show the full sortable table with the
+  column-visibility toggle.
+
+### Fixed
+- Removed a duplicate `id="firearms-table"` attribute on the firearms list table
+  (invalid HTML, no functional effect).
+
+---
+
+## [1.4.0] - 2026-06-09
+
+### Added
+- **Audit log.** A new `audit_log` table records logins, failed login attempts,
+  and create / update / delete actions on firearms, FFLs, individuals, and users,
+  plus admin actions (database restore, SQL patch). Viewable at
+  Settings → Audit Log (admin only) with an action-type filter, newest first.
+  Entries are append-only and included in database backups. Apply
+  `crvault_add_audit_log.sql` to create the table on existing installs.
+- **Magic-byte upload validation.** Uploaded files are now validated by their
+  actual content signature (JPEG, PNG, GIF, WebP, PDF, DOC/DOCX, plain text)
+  rather than trusting the client-supplied MIME type, closing a file-type
+  spoofing gap.
+- **Security headers** on all responses via middleware: `X-Frame-Options: DENY`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, and a
+  Content-Security-Policy restricting sources to self.
+
+### Changed
+- Version bumped to 1.4.0.
+
+---
+
+## [1.3.0] - 2026-06-09
+
+### Security
+- **Removed the Docker socket mount** (`/var/run/docker.sock`) from the web
+  container in `docker-compose.yml`. This mount granted the container
+  host-root-equivalent privileges and was unused — backups shell out to
+  `pg_dump`/`psql` directly. This was the single highest-risk finding in the
+  security review.
+- **`SECRET_KEY` is now mandatory.** The application refuses to start if the
+  key is missing, still set to the insecure placeholder, or shorter than 32
+  characters, instead of silently falling back to a publicly known default.
+- **Bumped `python-jose` from 3.3.0 to 3.4.0**, closing CVE-2024-33663
+  (algorithm confusion) and CVE-2024-33664 (JWE decompression DoS).
+- **Added login brute-force protection.** Five failed attempts from an IP
+  within a 15-minute window triggers a 15-minute lockout (HTTP 429). Honors
+  `X-Forwarded-For` for correct client IPs behind a proxy. Failed logins now
+  correctly return HTTP 401.
+- Removed the unused `docker==7.1.0` dependency.
+
+### Changed
+- Version bumped to 1.3.0.
+- Added this changelog.
+
+---
+
+## [1.2.0] - 2026-05-21
+
+### Added
+- **FFL Directory** — import the ATF monthly FFL bulk file (auto-detects both
+  the current CSV format and the legacy fixed-width TXT format), storing ~80,000
+  dealer records locally for lookup.
+- **FFL auto-lookup** — a Lookup button on the FFL add/edit form fills in dealer
+  name, address, phone, license type, and decoded expiration date from the local
+  directory, with a warning before overwriting existing field values.
+- **Per-firearm PDF summary** — a button on each firearm detail page generates a
+  full PDF with all fields, condition notes, valuation, NFA/C&R details, and an
+  embedded photo gallery.
+- **Column visibility toggle** on the firearms list with All/None controls;
+  preferences persist in the browser.
+- **Collection value toggle** on the dashboard — switch between acquired and
+  estimated totals; blurred by default and revealed on click.
+- **Associated Firearms tables** on FFL and Individual detail pages, listing all
+  firearms acquired from or disposed to that party.
+- **SQL Patch tool** under Settings → Backup & Restore for applying targeted
+  `.sql` updates without a full restore (admin-only, `ON_ERROR_STOP=1`).
+- **Help / Manual link** in the sidebar that opens the user manual PDF.
+- **Mobile layout** — hamburger menu, slide-in sidebar drawer, responsive
+  breakpoints at 380px / 768px / 1024px.
+- **Vault-door logo** (inline SVG) in the sidebar replacing the text wordmark.
+- **CC BY-NC-SA 4.0 license** with LICENSE, NOTICE, and README files plus
+  source-file license headers.
+
+### Changed
+- **Numeric sort for item numbers** — the firearms list now sorts `item_number`
+  numerically (1, 2, ... 89, 90) rather than lexicographically (1, 10, 11, 2).
+- Setup Guide and User Manual regenerated for 1.2.0 with redesigned title pages
+  and split Local/Remote install sections for both Windows and RHEL.
+- WeasyPrint pinned to 60.0 with pydyf 0.8.0 to avoid a PDF rendering
+  incompatibility in newer releases.
+
+### Fixed
+- Non-ASCII characters (em dashes, ✕, bullets) in JavaScript blocks that
+  silently broke all searchable dropdowns — all script blocks are now ASCII-only.
+- A quote character inside a caliber list entry (`.410 Bore (2.5")`) that broke
+  the dropdown script with a syntax error.
+- FFL lookup fields not populating because the form fields used `name`
+  attributes but the script queried by `id`.
+- Associated-firearms query accidentally dropped from the FFL detail route.
+
+### Data
+- Migrated the full collection from the legacy SQLite database, added 37 missing
+  firearms from the master spreadsheet, and renumbered all items 1–104 to match
+  spreadsheet order (using a constraint-drop/re-add two-pass renumber).
+- Two full valuation passes against 2025–2026 market data, condition-adjusted
+  and numbers-matching aware.
+
+---
+
+## [1.1.0] - 2026-05-20
+
+### Added
+- **Backup & Restore** — database-only (`.sql`) and full (`.zip`) backups via
+  `pg_dump`; restore runs in a background thread with proper engine disposal.
+- **FFL directory import** (initial TXT-format version).
+- **Resizable sidebar** with drag handle and persisted width.
+- **Resizable columns** on the firearms list with double-click-to-reset.
+- **Per-page selector** (25 / 50 / 100 / All) on the firearms list.
+- **Searchable dropdowns** for caliber (300+ entries), action, finish, stock,
+  and country, with clear buttons and free-text fallback.
+- **Self-signed SSL** support with `HTTPS` toggle and conditional secure cookie.
+
+### Changed
+- Secrets moved out of `docker-compose.yml` into a `.env` file.
+- All Python source fully docstringed and commented.
+
+### Fixed
+- Acquisition-source switching no longer disables unrelated dropdowns.
+- `item_number` unique-constraint conflicts during restore resolved with a
+  constraint drop/re-add around renumbering.
+
+---
+
+## [1.0.0] - 2026-05-17
+
+### Added
+- Initial release of C&R Vault — self-hosted firearms inventory for C&R FFL
+  holders.
+- Firearms inventory with full ATF A&D bound-book fields (27 CFR 478.125).
+- FFL dealer and Individual contact records with associated firearms.
+- Photo and document attachments per record, with primary-image selection.
+- PDF reports: ATF A&D bound book and insurance valuation report.
+- Multi-user authentication (JWT in HttpOnly cookies, bcrypt password hashing).
+- Role-based access control: admin, write, and read roles.
+- NFA item tracking (transfer type, tax stamp, trust) and C&R eligibility flags.
+- Dark and light mode.
+- Docker Compose deployment (FastAPI + PostgreSQL 16).
+- Setup Guide and User Manual PDFs.
+
+[1.7.0]: #170---2026-11-12
+[1.6.1]: #161---2026-10-22
+[1.6.0]: #160---2026-10-22
+[1.5.1]: #151---2026-10-22
+[1.5.0]: #150---2026-10-18
+[1.4.4]: #144---2026-10-18
+[1.4.3]: #143---2026-06-09
+[1.4.2]: #142---2026-06-09
+[1.4.1]: #141---2026-06-09
+[1.4.0]: #140---2026-06-09
+[1.3.0]: #130---2026-06-09
+[1.2.0]: #120---2026-05-21
+[1.1.0]: #110---2026-05-20
+[1.0.0]: #100---2026-05-17

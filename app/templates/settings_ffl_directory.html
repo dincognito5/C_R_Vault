@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}FFL Directory{% endblock %}
+{% block page_title %}FFL Directory{% endblock %}
+{% block topbar_actions %}
+    <a href="/settings" class="btn btn-secondary">← Settings</a>
+{% endblock %}
+{% block content %}
+
+{% if msg %}
+<div class="alert alert-success">{{ msg }}</div>
+{% endif %}
+{% if error %}
+<div class="alert alert-error">{{ error }}</div>
+{% endif %}
+
+<div style="display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:20px;">
+
+    <div class="card">
+        <div class="card-title" style="margin-bottom:10px;">Directory Status</div>
+        {% if count > 0 %}
+        <div style="display:flex; flex-direction:column; gap:8px;">
+            <div>
+                <span style="font-size:28px; font-weight:700; color:var(--accent);">{{ "{:,}".format(count) }}</span>
+                <span class="text-muted" style="font-size:13px; margin-left:6px;">FFL records loaded</span>
+            </div>
+            {% if imported_at %}
+            <div class="text-muted" style="font-size:12px;">
+                Last imported: {{ imported_at.strftime('%B %d, %Y at %I:%M %p') }}
+            </div>
+            {% endif %}
+            <div class="text-muted" style="font-size:12px; line-height:1.6;">
+                The FFL Lookup button is now available on the Add/Edit FFL form.
+                Re-import monthly to keep the directory current.
+            </div>
+        </div>
+        {% else %}
+        <p class="text-muted" style="font-size:13px; line-height:1.6;">
+            No FFL directory data loaded yet. Download the ATF monthly FFL list
+            and import it below to enable FFL auto-lookup.
+        </p>
+        {% endif %}
+    </div>
+
+    <div class="card">
+        <div class="card-title" style="margin-bottom:10px;">Import ATF FFL Data</div>
+        <p class="text-muted" style="font-size:13px; line-height:1.6; margin-bottom:14px;">
+            Download the current monthly FFL list from the ATF website, then
+            upload the <code>.csv</code> file here. Choose how the import should
+            treat existing directory data below.
+        </p>
+        <form method="post" action="/settings/ffl-directory/import"
+              enctype="multipart/form-data">
+            <div class="form-group" style="margin-bottom:12px;">
+                <label>ATF FFL List (.csv or .txt)</label>
+                <input type="file" name="ffl_file" accept=".txt,.csv" required>
+            </div>
+            <div class="form-group" style="margin-bottom:14px;">
+                <label>Import mode</label>
+                <label class="checkbox-row" style="color:var(--muted);font-size:13px;text-transform:none;letter-spacing:0;cursor:pointer;display:flex;gap:8px;align-items:flex-start;margin-top:4px;">
+                    <input type="radio" name="form_mode" value="merge" checked style="margin-top:3px;">
+                    <span><strong>Merge</strong> (recommended) &mdash; add new dealers and update
+                    existing ones by FFL number; keep dealers not present in this file.</span>
+                </label>
+                <label class="checkbox-row" style="color:var(--muted);font-size:13px;text-transform:none;letter-spacing:0;cursor:pointer;display:flex;gap:8px;align-items:flex-start;margin-top:8px;">
+                    <input type="radio" name="form_mode" value="replace" style="margin-top:3px;">
+                    <span><strong>Replace</strong> &mdash; clear the entire directory first, then
+                    load this file fresh. Use for a clean monthly refresh.</span>
+                </label>
+            </div>
+            <button type="submit" class="btn btn-primary">&#11014; Import FFL Directory</button>
+        </form>
+    </div>
+
+</div>
+
+<div class="card">
+    <div class="card-title" style="margin-bottom:10px;">How to Get the ATF FFL List</div>
+    <ol style="font-size:13px; color:var(--muted); line-height:2.2; padding-left:20px;">
+        <li>Go to <a href="https://www.atf.gov/firearms/listing-federal-firearms-licensees/complete"
+            target="_blank" style="color:var(--accent);">
+            atf.gov/firearms/listing-federal-firearms-licensees/complete</a></li>
+        <li>Find the most recent month's listing and click the <strong>TXT</strong> link to download it
+            (e.g. <code>0425-ffl-list.txt</code> for April 2025)</li>
+        <li>Upload the downloaded <code>.txt</code> file using the form above</li>
+        <li>The import takes 10–30 seconds for ~80,000 records</li>
+    </ol>
+    <p class="text-muted" style="font-size:12px; margin-top:8px; line-height:1.6;">
+        Note: Type 03 C&R collector licenses and Type 06 ammunition manufacturers
+        are excluded from the ATF bulk file by ATF policy. Only dealer types
+        (01, 02, 07, 08, 09, 10, 11) are included.
+    </p>
+</div>
+
+{% endblock %}

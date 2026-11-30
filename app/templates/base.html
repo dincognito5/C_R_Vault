@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}C&R Vault{% endblock %} — C&R Vault</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg:        #0e0f11;
+            --surface:   #16181d;
+            --surface2:  #1e2028;
+            --border:    #2a2d38;
+            --accent:    #c8922a;
+            --accent2:   #e8a83a;
+            --danger:    #c04040;
+            --success:   #3a9c5c;
+            --text:      #dde1ec;
+            --muted:     #6b7280;
+            --nfa-badge: #7c3aed;
+            --cr-badge:  #0e7490;
+        }
+        :root.light {
+            --bg:        #f4f5f7;
+            --surface:   #ffffff;
+            --surface2:  #eef0f4;
+            --border:    #d0d4de;
+            --accent:    #b07820;
+            --accent2:   #c8922a;
+            --danger:    #c04040;
+            --success:   #2a7a48;
+            --text:      #1a1c24;
+            --muted:     #6b7280;
+            --nfa-badge: #6d28d9;
+            --cr-badge:  #0e7490;
+        }
+        /* Theme toggle switch */
+        .theme-toggle {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            font-size: 12px;
+            color: var(--muted);
+            cursor: pointer;
+            user-select: none;
+        }
+        .theme-toggle .toggle-track {
+            width: 36px;
+            height: 20px;
+            background: var(--surface2);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            position: relative;
+            transition: background 0.2s;
+            flex-shrink: 0;
+        }
+        .theme-toggle .toggle-thumb {
+            position: absolute;
+            top: 2px;
+            left: 2px;
+            width: 14px;
+            height: 14px;
+            background: var(--muted);
+            border-radius: 50%;
+            transition: left 0.2s, background 0.2s;
+        }
+        :root.light .theme-toggle .toggle-track { background: var(--accent); border-color: var(--accent); }
+        :root.light .theme-toggle .toggle-thumb { left: 18px; background: #fff; }
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+        body {
+            background: var(--bg);
+            color: var(--text);
+            font-family: 'IBM Plex Sans', sans-serif;
+            font-size: 14px;
+            min-height: 100vh;
+            display: flex;
+        }
+
+        /* ── Sidebar ── */
+        .sidebar {
+            width: 220px;
+            min-width: 160px;
+            max-width: 400px;
+            background: var(--surface);
+            border-right: 1px solid var(--border);
+            display: flex;
+            flex-direction: column;
+            position: fixed;
+            top: 0; left: 0; bottom: 0;
+            z-index: 100;
+            overflow: hidden;
+        }
+        .sidebar-resize {
+            position: absolute;
+            top: 0; right: 0; bottom: 0;
+            width: 5px;
+            cursor: col-resize;
+            z-index: 101;
+            background: transparent;
+            transition: background 0.15s;
+        }
+        .sidebar-resize:hover, .sidebar-resize.dragging {
+            background: var(--accent);
+        }
+        .sidebar .logo-text,
+        .sidebar .nav-link span:not(.icon),
+        .sidebar .nav-section,
+        .sidebar .logo-sub,
+        .sidebar-footer {
+            overflow: hidden;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+        }
+
+        .sidebar-logo {
+            padding: 20px 18px 14px;
+            border-bottom: 1px solid var(--border);
+        }
+        .sidebar-logo .logo-text {
+            font-family: 'Bebas Neue', sans-serif;
+            font-size: 28px;
+            letter-spacing: 3px;
+            color: var(--accent);
+            line-height: 1;
+        }
+        .sidebar-logo .logo-sub {
+            font-size: 10px;
+            color: var(--muted);
+            letter-spacing: 1.5px;
+            text-transform: uppercase;
+            margin-top: 2px;
+        }
+
+        .sidebar-nav {
+            flex: 1;
+            padding: 12px 0;
+            overflow-y: auto;
+        }
+
+        .nav-section {
+            padding: 8px 18px 4px;
+            font-size: 10px;
+            text-transform: uppercase;
+            letter-spacing: 1.5px;
+            color: var(--muted);
+            font-weight: 600;
+        }
+
+        .nav-link {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 9px 18px;
+            color: var(--muted);
+            text-decoration: none;
+            font-size: 13px;
+            font-weight: 500;
+            border-left: 3px solid transparent;
+            transition: all 0.15s;
+        }
+        .nav-link:hover, .nav-link.active {
+            color: var(--text);
+            background: var(--surface2);
+            border-left-color: var(--accent);
+        }
+        .nav-link .icon { font-size: 16px; width: 18px; text-align: center; }
+
+        .sidebar-footer {
+            padding: 14px 18px;
+            border-top: 1px solid var(--border);
+            font-size: 12px;
+            color: var(--muted);
+        }
+        .sidebar-footer a { color: var(--accent); text-decoration: none; }
+
+        /* ── Main Content ── */
+        .main {
+            margin-left: 220px;
+            flex: 1;
+            display: flex;
+            flex-direction: column;
+            min-height: 100vh;
+        }
+
+        .topbar {
+            background: var(--surface);
+            border-bottom: 1px solid var(--border);
+            padding: 12px 28px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            position: sticky;
+            top: 0;
+            z-index: 50;
+        }
+        .topbar-title {
+            font-family: 'Bebas Neue', sans-serif;
+            font-size: 20px;
+            letter-spacing: 2px;
+            color: var(--text);
+        }
+        .topbar-actions { display: flex; gap: 10px; align-items: center; }
+
+        .content {
+            padding: 28px;
+            flex: 1;
+        }
+
+        /* ── Buttons ── */
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 8px 16px;
+            border-radius: 4px;
+            font-size: 13px;
+            font-weight: 600;
+            cursor: pointer;
+            border: none;
+            text-decoration: none;
+            transition: all 0.15s;
+            font-family: inherit;
+        }
+        .btn-primary {
+            background: var(--accent);
+            color: #111;
+        }
+        .btn-primary:hover { background: var(--accent2); }
+        .btn-secondary {
+            background: var(--surface2);
+            color: var(--text);
+            border: 1px solid var(--border);
+        }
+        .btn-secondary:hover { border-color: var(--accent); color: var(--accent); }
+        .btn-danger {
+            background: var(--danger);
+            color: #fff;
+        }
+        .btn-sm { padding: 5px 10px; font-size: 12px; }
+
+        /* ── Cards ── */
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 20px;
+        }
+        .card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 16px;
+        }
+        .card-title {
+            font-family: 'Bebas Neue', sans-serif;
+            font-size: 16px;
+            letter-spacing: 1.5px;
+            color: var(--accent);
+        }
+
+        /* ── Tables ── */
+        .table-wrap { overflow-x: auto; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        th {
+            background: var(--surface2);
+            padding: 10px 12px;
+            text-align: left;
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--muted);
+            border-bottom: 1px solid var(--border);
+            white-space: nowrap;
+        }
+        th a { color: var(--muted); text-decoration: none; }
+        th a:hover { color: var(--accent); }
+        td {
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--border);
+            vertical-align: middle;
+        }
+        tr:hover td { background: var(--surface2); }
+        .mono { font-family: 'IBM Plex Mono', monospace; font-size: 12px; }
+
+        /* ── Badges ── */
+        .badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 3px;
+            font-size: 10px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            background: var(--surface2);
+            color: var(--text);
+        }
+        .badge-nfa { background: var(--nfa-badge); color: #fff; }
+        .badge-cr { background: var(--cr-badge); color: #fff; }
+        .badge-disposed { background: var(--danger); color: #fff; }
+        .badge-active { background: var(--success); color: #fff; }
+        .badge-danger { background: var(--danger); color: #fff; }
+
+        /* ── Firearms list mobile cards (hidden until mobile breakpoint) ── */
+        .firearms-cards { display: none; flex-direction: column; gap: 10px; }
+        .firearm-card {
+            display: flex;
+            gap: 12px;
+            padding: 12px;
+            background: var(--surface2);
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            text-decoration: none;
+            color: var(--text);
+            align-items: flex-start;
+        }
+        .firearm-card:active { border-color: var(--accent); }
+        .firearm-card-photo { flex-shrink: 0; }
+        .firearm-card-photo img {
+            width: 72px; height: 72px;
+            object-fit: cover;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            display: block;
+        }
+        .firearm-card-nophoto {
+            width: 72px; height: 72px;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+        }
+        .firearm-card-body { flex: 1; min-width: 0; }
+        .firearm-card-title {
+            font-size: 15px; line-height: 1.3; margin-bottom: 4px;
+            word-break: break-word;
+        }
+        .firearm-card-num { color: var(--muted); font-size: 13px; margin-right: 4px; }
+        .firearm-card-line {
+            font-size: 13px; color: var(--text-secondary, var(--muted));
+            margin-bottom: 2px;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .firearm-card-meta {
+            display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+            margin-top: 6px;
+        }
+        .firearm-card-price {
+            margin-left: auto; font-size: 13px; font-weight: 600;
+            white-space: nowrap;
+        }
+
+        /* ── Forms ── */
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+            gap: 16px;
+        }
+        .form-group { display: flex; flex-direction: column; gap: 5px; }
+        .form-group.full { grid-column: 1 / -1; }
+        label {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--muted);
+            font-weight: 600;
+        }
+        input, select, textarea {
+            background: var(--surface2);
+            border: 1px solid var(--border);
+            color: var(--text);
+            padding: 8px 12px;
+            border-radius: 4px;
+            font-size: 13px;
+            font-family: inherit;
+            transition: border-color 0.15s;
+            width: 100%;
+        }
+        input:focus, select:focus, textarea:focus {
+            outline: none;
+            border-color: var(--accent);
+        }
+        textarea { resize: vertical; min-height: 80px; }
+        select option { background: var(--surface2); }
+
+        /* Style the date picker icon to match theme */
+        input[type="date"]::-webkit-calendar-picker-indicator {
+            filter: invert(0.6) sepia(1) saturate(3) hue-rotate(5deg);
+            cursor: pointer;
+        }
+
+        .form-section {
+            margin-bottom: 28px;
+        }
+        .form-section-title {
+            font-family: 'Bebas Neue', sans-serif;
+            font-size: 15px;
+            letter-spacing: 2px;
+            color: var(--accent);
+            margin-bottom: 14px;
+            padding-bottom: 6px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        /* ── Stats ── */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+            gap: 16px;
+            margin-bottom: 28px;
+        }
+        .stat-card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 18px;
+        }
+        a.stat-card {
+            text-decoration: none;
+            color: inherit;
+            display: block;
+            transition: border-color 0.15s, transform 0.08s;
+        }
+        a.stat-card:hover { border-color: var(--accent); }
+        a.stat-card:active { transform: translateY(1px); }
+        .stat-card .stat-value {
+            font-family: 'Bebas Neue', sans-serif;
+            font-size: 36px;
+            color: var(--accent);
+            line-height: 1;
+        }
+        .stat-card .stat-label {
+            font-size: 11px;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+            color: var(--muted);
+            margin-top: 4px;
+        }
+
+        /* ── Search bar ── */
+        .search-bar {
+            display: flex;
+            gap: 10px;
+            align-items: center;
+            margin-bottom: 18px;
+            flex-wrap: wrap;
+        }
+        .search-bar input { max-width: 300px; }
+        .search-bar select { max-width: 160px; }
+
+        /* ── Alert ── */
+        .alert {
+            padding: 10px 16px;
+            border-radius: 4px;
+            margin-bottom: 16px;
+            font-size: 13px;
+        }
+        .alert-success { background: #1a3a27; border: 1px solid var(--success); color: #6ee7a0; }
+        .alert-error { background: #3a1a1a; border: 1px solid var(--danger); color: #f08080; }
+        .alert-warning { background: #3a3218; border: 1px solid var(--accent); color: #e8c860; }
+
+        /* ── Detail Page ── */
+        .detail-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 10px 20px;
+            margin-bottom: 20px;
+        }
+        .detail-item label { display: block; }
+        .detail-item .value {
+            font-size: 14px;
+            color: var(--text);
+            margin-top: 2px;
+        }
+        .detail-item .value.mono { font-family: 'IBM Plex Mono', monospace; }
+
+        /* ── File list ── */
+        .file-list { display: flex; flex-direction: column; gap: 8px; }
+        .file-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: var(--surface2);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            padding: 8px 12px;
+        }
+        .file-item .file-name { font-size: 13px; }
+        .file-item .file-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+        /* ── Upload zone ── */
+        .upload-zone {
+            border: 2px dashed var(--border);
+            border-radius: 6px;
+            padding: 20px;
+            text-align: center;
+            color: var(--muted);
+            font-size: 13px;
+            margin-top: 12px;
+        }
+        .upload-zone:hover { border-color: var(--accent); }
+
+        /* ── Checkbox ── */
+        .checkbox-row {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .checkbox-row input[type=checkbox] {
+            width: 16px; height: 16px;
+            accent-color: var(--accent);
+        }
+
+        /* ── Pagination ── */
+        .pagination {
+            display: flex;
+            gap: 6px;
+            align-items: center;
+            margin-top: 16px;
+            flex-wrap: wrap;
+        }
+        .pagination a, .pagination span {
+            padding: 5px 10px;
+            border-radius: 3px;
+            text-decoration: none;
+            font-size: 12px;
+            background: var(--surface2);
+            border: 1px solid var(--border);
+            color: var(--text);
+        }
+        .pagination a:hover, .pagination .active {
+            background: var(--accent);
+            color: #111;
+            border-color: var(--accent);
+        }
+
+        /* ── Utilities ── */
+        .flex { display: flex; }
+        .flex-between { display: flex; justify-content: space-between; align-items: center; }
+        .gap-10 { gap: 10px; }
+        .mb-16 { margin-bottom: 16px; }
+        .mb-24 { margin-bottom: 24px; }
+        .mt-16 { margin-top: 16px; }
+        .text-muted { color: var(--muted); }
+        .text-accent { color: var(--accent); }
+        .text-danger { color: var(--danger); }
+        .text-success { color: var(--success); }
+        .divider {
+            border: none;
+            border-top: 1px solid var(--border);
+            margin: 24px 0;
+        }
+
+        /* ── Mobile overlay backdrop ── */
+        .sidebar-overlay {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0,0,0,0.55);
+            z-index: 99;
+        }
+        .sidebar-overlay.active { display: block; }
+
+        /* ── Hamburger button ── */
+        .hamburger {
+            display: none;
+            flex-direction: column;
+            justify-content: center;
+            gap: 5px;
+            width: 36px;
+            height: 36px;
+            padding: 6px;
+            background: var(--surface2);
+            border: 1px solid var(--border);
+            border-radius: 4px;
+            cursor: pointer;
+            flex-shrink: 0;
+        }
+        .hamburger span {
+            display: block;
+            height: 2px;
+            background: var(--text);
+            border-radius: 2px;
+            transition: all 0.2s;
+        }
+
+        /* ── Tablet: 769px–1024px ── */
+        @media (max-width: 1024px) and (min-width: 769px) {
+            .sidebar { width: 180px !important; }
+            .main { margin-left: 180px !important; }
+            .content { padding: 20px; }
+            .topbar { padding: 10px 20px; }
+        }
+
+        /* ── Mobile: ≤ 768px ── */
+        @media (max-width: 768px) {
+            /* Sidebar becomes a slide-in drawer */
+            .sidebar {
+                width: 260px !important;
+                transform: translateX(-100%);
+                transition: transform 0.25s ease;
+                z-index: 200;
+            }
+            .sidebar.open {
+                transform: translateX(0);
+            }
+            /* Hide resize handle on mobile */
+            .sidebar-resize { display: none; }
+
+            /* Main fills full width */
+            .main { margin-left: 0 !important; }
+
+            /* Topbar */
+            .topbar {
+                padding: 10px 14px;
+                gap: 10px;
+            }
+            .topbar-title { font-size: 16px; }
+            .topbar-actions { gap: 6px; flex-wrap: wrap; }
+
+            /* Show hamburger */
+            .hamburger { display: flex; }
+
+            /* Content padding */
+            .content { padding: 14px; }
+
+            /* Stats grid: 2 columns on mobile */
+            .stats-grid {
+                grid-template-columns: repeat(2, 1fr);
+                gap: 10px;
+                margin-bottom: 16px;
+            }
+            .stat-card { padding: 12px; }
+            .stat-card .stat-value { font-size: 28px; }
+
+            /* Forms: single column */
+            .form-grid {
+                grid-template-columns: 1fr !important;
+                gap: 12px;
+            }
+
+            /* Tables: horizontal scroll */
+            .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+            table { min-width: 600px; }
+
+            /* Firearms list: swap table for stacked cards */
+            .firearms-table-wrap { display: none; }
+            .firearms-cards { display: flex; }
+
+            /* Buttons: smaller on mobile */
+            .btn { padding: 7px 12px; font-size: 12px; }
+
+            /* Cards */
+            .card { padding: 14px; }
+
+            /* Detail grid: 1-2 cols */
+            .detail-grid {
+                grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+                gap: 8px 14px;
+            }
+
+            /* Search bar: wrap */
+            .search-bar { gap: 8px; }
+            .search-bar input { max-width: 100%; }
+
+            /* File items: stack on narrow screens */
+            .file-item { flex-direction: column; align-items: flex-start; gap: 6px; }
+
+            /* Topbar actions: hide text in buttons, show icons */
+            .topbar-actions .btn { padding: 7px 10px; }
+
+            /* Theme toggle: smaller */
+            .theme-toggle { font-size: 11px; gap: 5px; }
+
+            /* Pagination: wrap */
+            .pagination { flex-wrap: wrap; gap: 4px; }
+        }
+
+        /* -- Phones: <= 480px -- */
+        @media (max-width: 480px) {
+            /* Topbar action buttons become icon-only to save horizontal space */
+            .topbar-actions .btn-label { display: none; }
+            .topbar-actions .btn {
+                padding: 8px 10px;
+                font-size: 14px;
+            }
+            .topbar-actions { gap: 6px; }
+
+            /* Detail pages: force a single readable column.
+               !important overrides the inline two-column grids on the
+               NFA / disposition sections. */
+            .detail-grid {
+                grid-template-columns: 1fr !important;
+                gap: 10px 0 !important;
+            }
+
+            /* Tighter card and content padding on small phones */
+            .card { padding: 12px; }
+            .content { padding: 12px; }
+
+            /* Stat cards: keep two across but smaller numbers */
+            .stat-card .stat-value { font-size: 24px; }
+        }
+
+        /* -- Very small screens: <= 380px -- */
+        @media (max-width: 380px) {
+            .stats-grid { grid-template-columns: 1fr 1fr; gap: 8px; }
+            .topbar-title { font-size: 14px; }
+            .content { padding: 10px; }
+            .stat-card { padding: 10px; }
+            .stat-card .stat-value { font-size: 22px; }
+            /* Firearm cards: let the photo shrink a touch */
+            .firearm-card-photo img,
+            .firearm-card-nophoto { width: 60px; height: 60px; }
+        }
+    </style>
+</head>
+<body>
+    <!-- Mobile overlay — closes sidebar when tapped -->
+    <div class="sidebar-overlay" id="sidebar-overlay"></div>
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-resize" id="sidebar-resize"></div>
+        <div class="sidebar-logo">
+            <a href="/" style="text-decoration:none; display:flex; align-items:center; gap:12px;">
+                <svg width="44" height="44" viewBox="0 0 104 104" xmlns="http://www.w3.org/2000/svg" style="flex-shrink:0;">
+                    <!-- vault door body -->
+                    <rect x="2" y="2" width="100" height="100" rx="10" fill="#1a2e4a"/>
+                    <rect x="2" y="2" width="100" height="100" rx="10" fill="none" stroke="#d4a827" stroke-width="3"/>
+                    <!-- dial ring dashed -->
+                    <circle cx="52" cy="52" r="33" fill="none" stroke="#d4a827" stroke-width="2" stroke-dasharray="6 4"/>
+                    <!-- 4 main spokes -->
+                    <line x1="52" y1="19" x2="52" y2="27" stroke="#d4a827" stroke-width="4" stroke-linecap="round"/>
+                    <line x1="52" y1="77" x2="52" y2="85" stroke="#d4a827" stroke-width="4" stroke-linecap="round"/>
+                    <line x1="19" y1="52" x2="27" y2="52" stroke="#d4a827" stroke-width="4" stroke-linecap="round"/>
+                    <line x1="77" y1="52" x2="85" y2="52" stroke="#d4a827" stroke-width="4" stroke-linecap="round"/>
+                    <!-- center hub -->
+                    <circle cx="52" cy="52" r="14" fill="#d4a827"/>
+                    <circle cx="52" cy="52" r="7" fill="#1a2e4a"/>
+                    <!-- hinge circles left -->
+                    <circle cx="13" cy="22" r="6" fill="none" stroke="#d4a827" stroke-width="2"/>
+                    <circle cx="13" cy="82" r="6" fill="none" stroke="#d4a827" stroke-width="2"/>
+                    <!-- bolt handle right -->
+                    <rect x="88" y="46" width="14" height="12" rx="6" fill="#d4a827"/>
+                </svg>
+                <div>
+                    <div class="logo-text">C&R VAULT</div>
+                    <div class="logo-sub">Firearms Inventory</div>
+                    <div style="font-size:9px; color:var(--muted); margin-top:2px; letter-spacing:.03em;">v1.7.1</div>
+                </div>
+            </a>
+        </div>
+        <nav class="sidebar-nav">
+            <div class="nav-section">Inventory</div>
+            <a href="/" class="nav-link {% if request.url.path == '/' %}active{% endif %}">
+                <span class="icon">⬛</span> Dashboard
+            </a>
+            <a href="/firearms" class="nav-link {% if '/firearms' in request.url.path %}active{% endif %}">
+                <span class="icon">🔫</span> Firearms
+            </a>
+            <div class="nav-section">People & Dealers</div>
+            <a href="/ffls" class="nav-link {% if '/ffls' in request.url.path %}active{% endif %}">
+                <span class="icon">🏪</span> FFLs
+            </a>
+            <a href="/individuals" class="nav-link {% if '/individuals' in request.url.path %}active{% endif %}">
+                <span class="icon">👤</span> Individuals
+            </a>
+
+            <div class="nav-section">Reports</div>
+            <a href="/reports" class="nav-link {% if '/reports' in request.url.path %}active{% endif %}">
+                <span class="icon">📄</span> Reports
+            </a>
+        </nav>
+        <div class="sidebar-footer">
+            <a href="/settings" class="nav-link {% if '/settings' in request.url.path %}active{% endif %}" style="margin: -4px -18px 8px; padding: 8px 18px;">
+                <span class="icon">⚙</span> Settings
+            </a>
+            <a href="/help" target="_blank"
+               class="nav-link"
+               style="margin: -4px -18px 8px; padding: 8px 18px;">
+                <span class="icon">&#10067;</span> Help / Manual
+            </a>
+            <div style="font-size:12px; color:var(--muted);">
+                Logged in as <strong>{{ user.username }}</strong><br>
+                <a href="/logout">Log out</a>
+            </div>
+        </div>
+    </aside>
+
+    <div class="main">
+        <div class="topbar">
+            <button class="hamburger" id="hamburger" aria-label="Open menu">
+                <span></span><span></span><span></span>
+            </button>
+            <div class="topbar-title">{% block page_title %}{% endblock %}</div>
+            <div class="topbar-actions">
+                {% block topbar_actions %}{% endblock %}
+                <div class="theme-toggle" id="theme-toggle" title="Toggle light/dark mode">
+                    <span>☀</span>
+                    <div class="toggle-track"><div class="toggle-thumb"></div></div>
+                    <span>🌙</span>
+                </div>
+            </div>
+        </div>
+        <div class="content">
+            {% block content %}{% endblock %}
+        </div>
+    </div>
+<script>
+// -- Theme toggle -------------------------------------------------------------
+(function () {
+    var root   = document.documentElement;
+    var toggle = document.getElementById('theme-toggle');
+    var STORE  = 'crvault_theme';
+
+    function applyTheme(theme) {
+        if (theme === 'light') {
+            root.classList.add('light');
+        } else {
+            root.classList.remove('light');
+        }
+    }
+
+    // Restore saved theme
+    applyTheme(localStorage.getItem(STORE) || 'dark');
+
+    if (toggle) {
+        toggle.addEventListener('click', function () {
+            var isLight = root.classList.contains('light');
+            var next = isLight ? 'dark' : 'light';
+            applyTheme(next);
+            localStorage.setItem(STORE, next);
+        });
+    }
+})();
+</script>
+
+<script>
+(function() {
+    // -- Mobile sidebar (hamburger) --------------------------------------------
+    var hamburger = document.getElementById('hamburger');
+    var overlay   = document.getElementById('sidebar-overlay');
+    var sidebarEl = document.getElementById('sidebar');
+
+    function openSidebar() {
+        sidebarEl.classList.add('open');
+        overlay.classList.add('active');
+        document.body.style.overflow = 'hidden';
+    }
+    function closeSidebar() {
+        sidebarEl.classList.remove('open');
+        overlay.classList.remove('active');
+        document.body.style.overflow = '';
+    }
+
+    if (hamburger) {
+        hamburger.addEventListener('click', function() {
+            if (sidebarEl.classList.contains('open')) {
+                closeSidebar();
+            } else {
+                openSidebar();
+            }
+        });
+    }
+    if (overlay) {
+        overlay.addEventListener('click', closeSidebar);
+    }
+    // Close sidebar when a nav link is tapped on mobile
+    if (sidebarEl) {
+        sidebarEl.querySelectorAll('.nav-link').forEach(function(link) {
+            link.addEventListener('click', function() {
+                if (window.innerWidth <= 768) closeSidebar();
+            });
+        });
+    }
+    // Close on resize to desktop
+    window.addEventListener('resize', function() {
+        if (window.innerWidth > 768) closeSidebar();
+    });
+})();
+
+(function() {
+    var sidebar   = document.getElementById('sidebar');
+    var handle    = document.getElementById('sidebar-resize');
+    var main      = document.querySelector('.main');
+    var STORE_KEY = 'crvault_sidebar_width';
+    var MIN_W     = 160;
+    var MAX_W     = 400;
+
+    function setWidth(w) {
+        w = Math.min(MAX_W, Math.max(MIN_W, w));
+        sidebar.style.width = w + 'px';
+        main.style.marginLeft = w + 'px';
+    }
+
+    // Restore saved width
+    var saved = parseInt(localStorage.getItem(STORE_KEY));
+    if (saved) setWidth(saved);
+
+    var startX, startW;
+
+    handle.addEventListener('mousedown', function(e) {
+        if (window.innerWidth <= 768) return;
+        e.preventDefault();
+        startX = e.clientX;
+        startW = sidebar.offsetWidth;
+        handle.classList.add('dragging');
+        document.body.style.cursor = 'col-resize';
+        document.body.style.userSelect = 'none';
+
+        function onMove(e) {
+            var newW = startW + (e.clientX - startX);
+            setWidth(newW);
+        }
+        function onUp(e) {
+            handle.classList.remove('dragging');
+            document.body.style.cursor = '';
+            document.body.style.userSelect = '';
+            localStorage.setItem(STORE_KEY, sidebar.offsetWidth);
+            document.removeEventListener('mousemove', onMove);
+            document.removeEventListener('mouseup', onUp);
+        }
+        document.addEventListener('mousemove', onMove);
+        document.addEventListener('mouseup', onUp);
+    });
+})();
+</script>
+</body>
+</html>

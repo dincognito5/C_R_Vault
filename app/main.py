@@ -1,0 +1,2839 @@
+"""
+main.py — C&R Vault Application Entry Point
+
+FastAPI application defining all HTTP routes for the C&R Vault firearms
+inventory system. Organized into the following sections:
+
+    Startup         — Database initialization and default admin creation
+    Auth Routes     — Login, logout
+    Dashboard       — Summary statistics and recent acquisitions
+    Firearms        — CRUD, file upload, attachment management
+    FFLs            — Licensed dealer records
+    Individuals     — Private party records
+    Reports         — ATF A&D record and insurance valuation PDFs
+    Backup/Restore  — pg_dump export and psql restore via background thread
+    Settings        — User profile, user management
+
+Security model:
+    - All routes require authentication via JWT cookie (get_current_user)
+    - Write operations additionally require role "write" or "admin" (require_write)
+    - Admin-only operations (user management, backup) check user.role == "admin"
+    - File paths are validated against UPLOAD_DIR to prevent path traversal
+    - Sort columns are whitelisted to prevent ORM attribute exposure
+"""
+# C&R Vault — Self-Hosted Firearms Inventory System
+# Copyright (C) 2026
+# Licensed under CC BY-NC-SA 4.0 — see LICENSE file for details
+# https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+import asyncio
+import os
+import uuid
+import shutil
+import subprocess
+import zipfile
+import tempfile
+import io
+from datetime import date, timedelta, datetime
+from pathlib import Path
+from typing import Optional, List
+
+from fastapi import (
+    FastAPI, Request, Depends, Form, File, UploadFile,
+    HTTPException, Query, Response
+)
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from sqlalchemy.orm import Session, joinedload
+from sqlalchemy import or_, desc, asc, cast, Integer, case
+
+from app.database import get_db, init_db
+from app.models import Firearm, FFL, Individual, Attachment, User, FirearmType, AcquisitionType, DispositionType, FFLDirectory, FFLLicenseHistory, UserLicenseHistory, AuditLog
+from app.auth import (
+    verify_password, hash_password, create_access_token,
+    get_current_user, ACCESS_TOKEN_EXPIRE_MINUTES
+)
+from app.reports import generate_ad_record, generate_insurance_report, generate_firearm_summary
+
+from dotenv import load_dotenv
+load_dotenv()
+
+UPLOAD_DIR = Path(os.getenv("UPLOAD_DIR", "./app/static/uploads"))
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def require_write(user: User):
+    """Raise HTTP 403 if the user lacks write or admin role.
+
+    Called at the top of any route that modifies data. Read-only users
+    will receive a 403 Forbidden response rather than a redirect.
+
+    Args:
+        user: The authenticated User from get_current_user().
+
+    Raises:
+        HTTPException: 403 if user.role is "read".
+    """
+    if user.role not in ("write", "admin"):
+        raise HTTPException(status_code=403, detail="Write access required")
+
+
+def _safe_upload_path(filename: str) -> Path:
+    """Resolve a stored filename to an absolute path, verifying it stays within UPLOAD_DIR.
+
+    Prevents path traversal attacks where a malicious filename like
+    "../../etc/passwd" could escape the upload directory.
+
+    Args:
+        filename: The stored filename (UUID-based) from the database.
+
+    Returns:
+        Resolved absolute Path object.
+
+    Raises:
+        HTTPException: 400 if the resolved path escapes UPLOAD_DIR.
+    """
+    path = (UPLOAD_DIR / filename).resolve()
+    if not str(path).startswith(str(UPLOAD_DIR.resolve())):
+        raise HTTPException(status_code=400, detail="Invalid file path")
+    return path
+
+app = FastAPI(title="C&R Vault", version="1.7.1")
+app.mount("/static", StaticFiles(directory="app/static"), name="static")
+templates = Jinja2Templates(directory="app/templates")
+
+
+# ── Login rate limiting ───────────────────────────────────────────────────────
+# Simple in-memory brute-force protection. Adequate for a self-hosted,
+# single-instance deployment. Tracks failed login attempts per client IP and
+# enforces a temporary lockout once the threshold is exceeded. State is held in
+# process memory and resets on restart (acceptable for this use case).
+
+import threading
+import time as _time
+
+MAX_LOGIN_ATTEMPTS = 5            # failures allowed within the window
+LOGIN_WINDOW_SECONDS = 15 * 60    # rolling window for counting failures
+LOGIN_LOCKOUT_SECONDS = 15 * 60   # how long the lockout lasts once tripped
+
+_login_attempts = {}              # ip -> list of failure timestamps
+_login_lock = threading.Lock()
+
+
+def _client_ip(request: Request) -> str:
+    """Resolve the client IP, honoring a single X-Forwarded-For hop.
+
+    When running behind a reverse proxy (e.g. Tailscale Serve, nginx), the
+    real client IP is in X-Forwarded-For. We take the first entry. If absent,
+    fall back to the direct socket address.
+    """
+    xff = request.headers.get("x-forwarded-for")
+    if xff:
+        return xff.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _is_rate_limited(ip: str):
+    """Return (locked, retry_after_seconds) for the given IP."""
+    now = _time.time()
+    with _login_lock:
+        timestamps = _login_attempts.get(ip, [])
+        # Drop entries outside the rolling window
+        timestamps = [t for t in timestamps if now - t < LOGIN_WINDOW_SECONDS]
+        _login_attempts[ip] = timestamps
+        if len(timestamps) >= MAX_LOGIN_ATTEMPTS:
+            oldest = min(timestamps)
+            retry_after = int(LOGIN_LOCKOUT_SECONDS - (now - oldest))
+            if retry_after > 0:
+                return True, retry_after
+            # Lockout expired — clear and allow
+            _login_attempts[ip] = []
+    return False, 0
+
+
+def _record_failed_login(ip: str) -> None:
+    """Record a failed login attempt timestamp for an IP."""
+    now = _time.time()
+    with _login_lock:
+        _login_attempts.setdefault(ip, []).append(now)
+
+
+def _clear_login_attempts(ip: str) -> None:
+    """Clear failed-attempt history for an IP after a successful login."""
+    with _login_lock:
+        _login_attempts.pop(ip, None)
+
+
+# ── Security headers ──────────────────────────────────────────────────────────
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    """Add defensive HTTP response headers to every response.
+
+    - X-Frame-Options / frame-ancestors: prevent clickjacking via framing.
+    - X-Content-Type-Options: stop MIME-sniffing of responses.
+    - Referrer-Policy: don't leak full URLs to external sites.
+    - Content-Security-Policy: restrict resource loading. 'unsafe-inline' is
+      permitted for styles and scripts because the templates use inline styles
+      and small inline scripts; everything else is locked to same-origin.
+    """
+    response = await call_next(request)
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "same-origin"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; "
+        "img-src 'self' data:; "
+        "style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'"
+    )
+    return response
+
+
+# ── Audit logging ─────────────────────────────────────────────────────────────
+def write_audit(db: Session, *, username: str, action: str, entity_type: str,
+                entity_id="", detail: str = "", request: Request = None) -> None:
+    """Append an entry to the audit log.
+
+    Best-effort: any failure here must never block the underlying action, so
+    the write is wrapped in a try/except. Call this after the main change has
+    been staged but before/after commit as convenient — it adds to the same
+    session.
+
+    Args:
+        db:          Active SQLAlchemy session.
+        username:    Acting user's username (or "system"/"anonymous").
+        action:      create | update | delete | login | login_failed | restore | patch | etc.
+        entity_type: firearm | ffl | individual | user | auth | backup | etc.
+        entity_id:   Identifier of the affected record, if applicable.
+        detail:      Short human-readable description.
+        request:     Optional request, used to capture the client IP.
+    """
+    try:
+        ip = _client_ip(request) if request is not None else ""
+        db.add(AuditLog(
+            username=username or "",
+            action=action,
+            entity_type=entity_type,
+            entity_id=str(entity_id) if entity_id != "" else "",
+            detail=detail[:1000] if detail else "",
+            ip_address=ip,
+        ))
+    except Exception:
+        # Auditing must never break the primary operation.
+        pass
+
+
+def format_phone(value: str) -> str:
+    """Jinja2 filter: format a phone number as (XXX) XXX-XXXX for US numbers.
+
+    Strips all non-digit characters, removes a leading country code "1" if
+    present, then formats 10-digit numbers as (XXX) XXX-XXXX. Non-standard
+    numbers (wrong digit count) are returned as-is.
+
+    Usage in templates: {{ user.phone | phone }}
+
+    Args:
+        value: Raw phone number string from the database.
+
+    Returns:
+        Formatted phone string, or the original value if not a 10-digit US number.
+    """
+    if not value:
+        return ""
+    # Strip everything except digits
+    digits = "".join(ch for ch in str(value) if ch.isdigit())
+    # Handle +1 country code
+    if len(digits) == 11 and digits.startswith("1"):
+        digits = digits[1:]
+    if len(digits) == 10:
+        return f"({digits[:3]}) {digits[3:6]}-{digits[6:]}"
+    # Not a standard US number — return cleaned but unformatted
+    return value
+
+
+templates.env.filters["phone"] = format_phone
+
+
+# ── Startup ───────────────────────────────────────────────────────────────────
+
+@app.on_event("startup")
+def startup():
+    """Application startup handler.
+
+    Runs once when uvicorn starts. Creates all database tables if they
+    do not exist (via SQLAlchemy metadata), then creates the default admin
+    user if the users table is empty. Admin credentials are read from
+    ADMIN_USERNAME and ADMIN_PASSWORD environment variables.
+    """
+    init_db()
+    # Create default admin user if the users table is empty
+    db = next(get_db())
+    try:
+        if db.query(User).count() == 0:
+            admin = User(
+                username=os.getenv("ADMIN_USERNAME", "admin"),
+                hashed_password=hash_password(os.getenv("ADMIN_PASSWORD", "changeme")),
+                full_name="Administrator"
+            )
+            db.add(admin)
+            db.commit()
+    finally:
+        db.close()
+
+
+# ── Template Helpers ──────────────────────────────────────────────────────────
+
+def flash(request: Request, message: str, category: str = "info"):
+    if not hasattr(request.state, "flash_messages"):
+        request.state.flash_messages = []
+    request.state.flash_messages.append({"message": message, "category": category})
+
+
+# ── Auth Routes ───────────────────────────────────────────────────────────────
+
+
+def do_restore(sql_path, dbuser, dbname, dbpass, dbhost):
+    """Run psql to restore a database from a SQL file.
+
+    This function is defined at module level (not inside the route handler)
+    because ProcessPoolExecutor requires picklable callables. Locally-defined
+    functions cannot be pickled across process boundaries.
+
+    Args:
+        sql_path: Absolute path to the temporary .sql file on disk.
+        dbuser:   PostgreSQL username.
+        dbname:   PostgreSQL database name.
+        dbpass:   PostgreSQL password (injected into PGPASSWORD env var).
+        dbhost:   PostgreSQL host (typically "db" within Docker network).
+
+    Returns:
+        Tuple of (returncode, stdout[:500], stderr[:500]).
+    """
+    import subprocess
+    import os
+    env = os.environ.copy()
+    env["PGPASSWORD"] = dbpass
+    result = subprocess.run(
+        ["psql", "-h", dbhost, "-U", dbuser, "-d", dbname,
+         "-f", sql_path, "-v", "ON_ERROR_STOP=0"],
+        capture_output=True,
+        env=env,
+        timeout=120,
+    )
+    return result.returncode, result.stdout.decode()[:500], result.stderr.decode()[:500]
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request):
+    """Render the login page."""
+    return templates.TemplateResponse("login.html", {"request": request})
+
+
+@app.post("/login")
+def login(
+    request: Request,
+    username: str = Form(...),
+    password: str = Form(...),
+    db: Session = Depends(get_db)
+):
+    """Validate credentials and issue a signed JWT session cookie.
+
+    On success, redirects to the dashboard. On failure, re-renders the
+    login page with a generic error message (avoids username enumeration).
+
+    Brute-force protection: failed attempts are tracked per client IP. After
+    MAX_LOGIN_ATTEMPTS failures within the window, further attempts from that
+    IP are refused until LOGIN_LOCKOUT_SECONDS have elapsed.
+    """
+    client_ip = _client_ip(request)
+
+    # Check lockout before doing any work
+    locked, retry_after = _is_rate_limited(client_ip)
+    if locked:
+        mins = max(1, retry_after // 60)
+        return templates.TemplateResponse("login.html", {
+            "request": request,
+            "error": f"Too many failed login attempts. Try again in about {mins} minute(s).",
+        }, status_code=429)
+
+    user = db.query(User).filter(User.username == username).first()
+    if not user or not verify_password(password, user.hashed_password):
+        _record_failed_login(client_ip)
+        write_audit(db, username=username, action="login_failed",
+                    entity_type="auth", detail="Failed login attempt",
+                    request=request)
+        db.commit()
+        return templates.TemplateResponse("login.html", {
+            "request": request,
+            "error": "Invalid username or password"
+        }, status_code=401)
+
+    # Successful login — clear any failed-attempt history for this IP
+    _clear_login_attempts(client_ip)
+    write_audit(db, username=user.username, action="login",
+                entity_type="auth", detail="Successful login", request=request)
+    db.commit()
+    token = create_access_token({"sub": user.username})
+    response = RedirectResponse(url="/", status_code=302)
+    is_https = os.getenv("HTTPS", "false").lower() == "true"
+    response.set_cookie(
+        "access_token", token,
+        max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
+        httponly=True, samesite="lax",
+        secure=is_https,
+    )
+    return response
+
+
+@app.get("/logout")
+def logout():
+    """Clear the session cookie and redirect to the login page."""
+    response = RedirectResponse(url="/login", status_code=302)
+    response.delete_cookie("access_token")
+    return response
+
+
+# ── Dashboard ─────────────────────────────────────────────────────────────────
+
+@app.get("/", response_class=HTMLResponse)
+def dashboard(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    """Render the dashboard with summary statistics and recent acquisitions."""
+    total = db.query(Firearm).filter(Firearm.is_active == True).count()
+    nfa_count = db.query(Firearm).filter(Firearm.is_nfa == True, Firearm.is_active == True).count()
+    cr_count = db.query(Firearm).filter(Firearm.is_curio_relic == True, Firearm.is_active == True).count()
+    disposed = db.query(Firearm).filter(Firearm.is_active == False).count()
+    recent = db.query(Firearm).order_by(desc(Firearm.date_acquired)).limit(5).all()
+    active_firearms = db.query(Firearm).filter(Firearm.is_active == True).all()
+    acquired_val  = sum(f.acquisition_price or 0 for f in active_firearms)
+    estimated_val = sum(f.current_value or f.acquisition_price or 0 for f in active_firearms)
+
+    # Own-license expiration reminder: shown when expired or within the window
+    LICENSE_WARN_DAYS = 90
+    license_days = None
+    if user.license_expiration:
+        license_days = (user.license_expiration - date.today()).days
+    show_license_alert = license_days is not None and license_days <= LICENSE_WARN_DAYS
+
+    return templates.TemplateResponse("dashboard.html", {
+        "request": request,
+        "user": user,
+        "license_days": license_days,
+        "show_license_alert": show_license_alert,
+        "stats": {
+            "total": total,
+            "nfa": nfa_count,
+            "cr": cr_count,
+            "disposed": disposed,
+            "total_value": acquired_val,
+            "acquired_value": acquired_val,
+            "estimated_value": estimated_val,
+        },
+        "recent": recent,
+    })
+
+
+# ── Firearms - List ───────────────────────────────────────────────────────────
+
+@app.get("/firearms", response_class=HTMLResponse)
+def firearms_list(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    q: str = "",
+    sort: str = "date_acquired",
+    order: str = "desc",
+    filter_type: str = "all",
+    disposition: str = "active",
+    page: int = 1,
+    per_page: int = 25,
+):
+    """List firearms with search, filter, sort, and pagination support."""
+    # Clamp per_page to allowed values; 9999 means "all"
+    if per_page not in (25, 50, 100, 9999):
+        per_page = 25
+    # Disposition filter: active (default), disposed, or all
+    if disposition not in ("active", "disposed", "all"):
+        disposition = "active"
+    query = db.query(Firearm).options(
+        joinedload(Firearm.attachments),
+        joinedload(Firearm.acquired_from_ffl),
+        joinedload(Firearm.acquired_from_individual),
+    )
+
+    if disposition == "active":
+        query = query.filter(Firearm.is_active == True)
+    elif disposition == "disposed":
+        query = query.filter(Firearm.is_active == False)
+    # "all" applies no disposition filter
+
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(
+            Firearm.manufacturer.ilike(like),
+            Firearm.model.ilike(like),
+            Firearm.serial_number.ilike(like),
+            Firearm.item_number.ilike(like),
+            Firearm.caliber_gauge.ilike(like),
+            Firearm.notes.ilike(like),
+        ))
+
+    if filter_type == "nfa":
+        query = query.filter(Firearm.is_nfa == True)
+    elif filter_type == "cr":
+        query = query.filter(Firearm.is_curio_relic == True)
+    elif filter_type == "general":
+        query = query.filter(Firearm.is_nfa == False, Firearm.is_curio_relic == False)
+
+    ALLOWED_SORT_COLS = {
+        "date_acquired", "item_number", "manufacturer",
+        "model", "caliber_gauge", "acquisition_price"
+    }
+    if sort not in ALLOWED_SORT_COLS:
+        sort = "date_acquired"
+    sort_col = getattr(Firearm, sort)
+    if order == "asc":
+        if sort == 'item_number':
+            # Sort numerically where possible, non-numeric values go last
+            num_sort = case(
+                (sort_col.op('~')(r'^[0-9]+$'), cast(sort_col, Integer)),
+                else_=999999
+            )
+            query = query.order_by(asc(num_sort), asc(sort_col))
+        else:
+            query = query.order_by(asc(sort_col))
+    else:
+        if sort == 'item_number':
+            num_sort = case(
+                (sort_col.op('~')(r'^[0-9]+$'), cast(sort_col, Integer)),
+                else_=999999
+            )
+            query = query.order_by(desc(num_sort), desc(sort_col))
+        else:
+            query = query.order_by(desc(sort_col))
+
+    total_count = query.count()
+    offset = (page - 1) * per_page
+    firearms = query.offset(offset).limit(per_page).all()
+    total_pages = (total_count + per_page - 1) // per_page
+
+    return templates.TemplateResponse("firearms_list.html", {
+        "request": request,
+        "user": user,
+        "firearms": firearms,
+        "q": q,
+        "sort": sort,
+        "order": order,
+        "filter_type": filter_type,
+        "disposition": disposition,
+        "page": page,
+        "per_page": per_page,
+        "total_count": total_count,
+        "total_pages": total_pages,
+    })
+
+
+# ── Firearms - Add / Edit ─────────────────────────────────────────────────────
+
+@app.get("/firearms/new", response_class=HTMLResponse)
+def firearm_new(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    """Render the Add Firearm form with next auto-generated item number."""
+    ffls = db.query(FFL).order_by(FFL.business_name).all()
+    individuals = db.query(Individual).order_by(Individual.last_name).all()
+    # Auto-generate next item number
+    last = db.query(Firearm).order_by(desc(Firearm.id)).first()
+    next_num = f"{(last.id + 1) if last else 1:04d}"
+    return templates.TemplateResponse("firearm_form.html", {
+        "request": request,
+        "user": user,
+        "firearm": None,
+        "ffls": ffls,
+        "individuals": individuals,
+        "next_item_number": next_num,
+        "firearm_types": [e.value for e in FirearmType],
+        "acquisition_types": [e.value for e in AcquisitionType],
+        "disposition_types": [e.value for e in DispositionType],
+    })
+
+
+@app.post("/firearms/new")
+async def firearm_create(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    item_number: str = Form(...),
+    manufacturer: str = Form(...),
+    importer: str = Form(""),
+    model: str = Form(...),
+    serial_number: str = Form(...),
+    firearm_type: str = Form(...),
+    caliber_gauge: str = Form(...),
+    date_acquired: str = Form(...),
+    acquisition_type: str = Form("Purchase"),
+    acquired_from_ffl_id: str = Form(""),
+    acquired_from_individual_id: str = Form(""),
+    acquired_from_name: str = Form(""),
+    acquired_from_address: str = Form(""),
+    acquisition_price: str = Form(""),
+    is_nfa: str = Form(""),
+    nfa_transfer_type: str = Form(""),
+    tax_stamp_date: str = Form(""),
+    tax_stamp_amount: str = Form(""),
+    trust_name: str = Form(""),
+    is_curio_relic: str = Form(""),
+    cr_eligibility_note: str = Form(""),
+    country_of_manufacture: str = Form(""),
+    barrel_length: str = Form(""),
+    overall_length: str = Form(""),
+    finish: str = Form(""),
+    stock_grip: str = Form(""),
+    action: str = Form(""),
+    capacity: str = Form(""),
+    year_of_manufacture: str = Form(""),
+    condition: str = Form(""),
+    condition_notes: str = Form(""),
+    current_value: str = Form(""),
+    location: str = Form(""),
+    listing_url: str = Form(""),
+    notes: str = Form(""),
+):
+    """Handle Add Firearm form submission. Creates a new Firearm record."""
+    require_write(user)
+    def opt_int(v):
+        try: return int(v) if v else None
+        except: return None
+
+    def opt_float(v):
+        try: return float(v) if v else None
+        except: return None
+
+    def opt_date(v):
+        try: return date.fromisoformat(v) if v else None
+        except: return None
+
+    # Find matching FirearmType enum
+    ft = next((e for e in FirearmType if e.value == firearm_type), FirearmType.OTHER)
+    at = next((e for e in AcquisitionType if e.value == acquisition_type), AcquisitionType.PURCHASE)
+
+    firearm = Firearm(
+        item_number=item_number,
+        manufacturer=manufacturer,
+        importer=importer or None,
+        model=model,
+        serial_number=serial_number,
+        firearm_type=ft,
+        caliber_gauge=caliber_gauge,
+        date_acquired=opt_date(date_acquired),
+        acquisition_type=at,
+        acquired_from_ffl_id=opt_int(acquired_from_ffl_id),
+        acquired_from_individual_id=opt_int(acquired_from_individual_id),
+        acquired_from_name=acquired_from_name or None,
+        acquired_from_address=acquired_from_address or None,
+        acquisition_price=opt_float(acquisition_price),
+        is_nfa=bool(is_nfa),
+        nfa_transfer_type=nfa_transfer_type or None,
+        tax_stamp_date=opt_date(tax_stamp_date),
+        tax_stamp_amount=opt_float(tax_stamp_amount),
+        trust_name=trust_name or None,
+        is_curio_relic=bool(is_curio_relic),
+        cr_eligibility_note=cr_eligibility_note or None,
+        country_of_manufacture=country_of_manufacture or None,
+        barrel_length=barrel_length or None,
+        overall_length=overall_length or None,
+        finish=finish or None,
+        stock_grip=stock_grip or None,
+        action=action or None,
+        capacity=opt_int(capacity),
+        year_of_manufacture=year_of_manufacture or None,
+        condition=condition or None,
+        condition_notes=condition_notes or None,
+        current_value=opt_float(current_value),
+        location=location or None,
+        listing_url=listing_url or None,
+        notes=notes or None,
+        is_active=True,
+    )
+    db.add(firearm)
+    db.commit()
+    db.refresh(firearm)
+    write_audit(db, username=user.username, action="create", entity_type="firearm",
+                entity_id=firearm.id,
+                detail=f"Added {firearm.manufacturer} {firearm.model} S/N:{firearm.serial_number}",
+                request=request)
+    db.commit()
+    return RedirectResponse(url=f"/firearms/{firearm.id}", status_code=302)
+
+
+@app.get("/firearms/{firearm_id}", response_class=HTMLResponse)
+def firearm_detail(
+    request: Request,
+    firearm_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    """Render the firearm detail page with all fields and attachments."""
+    firearm = db.query(Firearm).options(
+        joinedload(Firearm.attachments),
+        joinedload(Firearm.acquired_from_ffl),
+        joinedload(Firearm.acquired_from_individual),
+        joinedload(Firearm.disposed_to_ffl),
+        joinedload(Firearm.disposed_to_individual),
+    ).filter(Firearm.id == firearm_id).first()
+    if not firearm:
+        raise HTTPException(status_code=404)
+    return templates.TemplateResponse("firearm_detail.html", {
+        "request": request,
+        "user": user,
+        "firearm": firearm,
+    })
+
+
+
+@app.get("/firearms/{firearm_id}/summary")
+def firearm_summary_pdf(
+    firearm_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Generate and return a single-firearm summary PDF.
+
+    Produces a portrait letter PDF with all firearm details, condition notes,
+    valuation, NFA/C&R info, and all photo attachments embedded. Returns the
+    PDF as an inline browser response for direct viewing/printing/saving.
+    """
+    from fastapi.responses import Response
+    from sqlalchemy.orm import joinedload
+
+    firearm = (
+        db.query(Firearm)
+        .options(
+            joinedload(Firearm.attachments),
+            joinedload(Firearm.acquired_from_ffl),
+            joinedload(Firearm.acquired_from_individual),
+            joinedload(Firearm.disposed_to_ffl),
+            joinedload(Firearm.disposed_to_individual),
+        )
+        .filter(Firearm.id == firearm_id)
+        .first()
+    )
+    if not firearm:
+        raise HTTPException(status_code=404)
+
+    pdf_bytes = generate_firearm_summary(firearm, user)
+
+    safe_name = f"{firearm.manufacturer}_{firearm.model}_{firearm.serial_number}".replace(" ", "_")
+    safe_name = "".join(c for c in safe_name if c.isalnum() or c in "_-")
+
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{safe_name}_summary.pdf"'},
+    )
+
+
+@app.get("/firearms/{firearm_id}/edit", response_class=HTMLResponse)
+def firearm_edit(
+    request: Request,
+    firearm_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    """Render the Edit Firearm form pre-populated with existing values."""
+    firearm = db.query(Firearm).filter(Firearm.id == firearm_id).first()
+    if not firearm:
+        raise HTTPException(status_code=404)
+    ffls = db.query(FFL).order_by(FFL.business_name).all()
+    individuals = db.query(Individual).order_by(Individual.last_name).all()
+    return templates.TemplateResponse("firearm_form.html", {
+        "request": request,
+        "user": user,
+        "firearm": firearm,
+        "ffls": ffls,
+        "individuals": individuals,
+        "firearm_types": [e.value for e in FirearmType],
+        "acquisition_types": [e.value for e in AcquisitionType],
+        "disposition_types": [e.value for e in DispositionType],
+    })
+
+
+@app.post("/firearms/{firearm_id}/edit")
+async def firearm_update(
+    request: Request,
+    firearm_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Handle Edit Firearm form submission. Updates all fields including disposition."""
+    require_write(user)
+    firearm = db.query(Firearm).filter(Firearm.id == firearm_id).first()
+    if not firearm:
+        raise HTTPException(status_code=404)
+
+    form = await request.form()
+
+    def f(key, default=""): return form.get(key, default)
+    def opt_int(v):
+        try: return int(v) if v else None
+        except: return None
+    def opt_float(v):
+        try: return float(v) if v else None
+        except: return None
+    def opt_date(v):
+        try: return date.fromisoformat(v) if v else None
+        except: return None
+
+    ft = next((e for e in FirearmType if e.value == f("firearm_type")), FirearmType.OTHER)
+    at = next((e for e in AcquisitionType if e.value == f("acquisition_type")), AcquisitionType.PURCHASE)
+    dt = next((e for e in DispositionType if e.value == f("disposition_type")), None) if f("disposition_type") else None
+
+    firearm.item_number = f("item_number", firearm.item_number)
+    firearm.manufacturer = f("manufacturer")
+    firearm.importer = f("importer") or None
+    firearm.model = f("model")
+    firearm.serial_number = f("serial_number")
+    firearm.firearm_type = ft
+    firearm.caliber_gauge = f("caliber_gauge")
+    firearm.date_acquired = opt_date(f("date_acquired"))
+    firearm.acquisition_type = at
+    firearm.acquired_from_ffl_id = opt_int(f("acquired_from_ffl_id"))
+    firearm.acquired_from_individual_id = opt_int(f("acquired_from_individual_id"))
+    firearm.acquired_from_name = f("acquired_from_name") or None
+    firearm.acquired_from_address = f("acquired_from_address") or None
+    firearm.acquisition_price = opt_float(f("acquisition_price"))
+    firearm.is_nfa = bool(f("is_nfa"))
+    firearm.nfa_transfer_type = f("nfa_transfer_type") or None
+    firearm.tax_stamp_date = opt_date(f("tax_stamp_date"))
+    firearm.tax_stamp_amount = opt_float(f("tax_stamp_amount"))
+    firearm.trust_name = f("trust_name") or None
+    firearm.is_curio_relic = bool(f("is_curio_relic"))
+    firearm.cr_eligibility_note = f("cr_eligibility_note") or None
+    firearm.country_of_manufacture = f("country_of_manufacture") or None
+    firearm.barrel_length = f("barrel_length") or None
+    firearm.overall_length = f("overall_length") or None
+    firearm.finish = f("finish") or None
+    firearm.stock_grip = f("stock_grip") or None
+    firearm.action = f("action") or None
+    firearm.capacity = opt_int(f("capacity"))
+    firearm.year_of_manufacture = f("year_of_manufacture") or None
+    firearm.condition = f("condition") or None
+    firearm.condition_notes = f("condition_notes") or None
+    firearm.current_value = opt_float(f("current_value"))
+    firearm.last_valued_date = opt_date(f("last_valued_date"))
+    firearm.location = f("location") or None
+    firearm.listing_url = f("listing_url") or None
+    firearm.notes = f("notes") or None
+    firearm.date_disposed = opt_date(f("date_disposed"))
+    firearm.disposition_type = dt
+    firearm.disposed_to_ffl_id = opt_int(f("disposed_to_ffl_id"))
+    firearm.disposed_to_individual_id = opt_int(f("disposed_to_individual_id"))
+    firearm.disposed_to_name = f("disposed_to_name") or None
+    firearm.disposed_to_address = f("disposed_to_address") or None
+    firearm.disposition_price = opt_float(f("disposition_price"))
+    firearm.is_active = not bool(firearm.date_disposed)
+
+    write_audit(db, username=user.username, action="update", entity_type="firearm",
+                entity_id=firearm_id,
+                detail=f"Edited {firearm.manufacturer} {firearm.model} S/N:{firearm.serial_number}",
+                request=request)
+    db.commit()
+    return RedirectResponse(url=f"/firearms/{firearm_id}", status_code=302)
+
+
+@app.post("/firearms/{firearm_id}/delete")
+def firearm_delete(
+    request: Request,
+    firearm_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Delete a firearm and all its attachment files from disk and database."""
+    require_write(user)
+    firearm = db.query(Firearm).options(
+        joinedload(Firearm.attachments)
+    ).filter(Firearm.id == firearm_id).first()
+    if not firearm:
+        raise HTTPException(status_code=404)
+    # Delete all attachment files from disk
+    for att in firearm.attachments:
+        try:
+            fp = _safe_upload_path(att.filename)
+            if fp.exists():
+                fp.unlink()
+        except Exception:
+            pass
+    _desc = f"{firearm.manufacturer} {firearm.model} S/N:{firearm.serial_number}"
+    db.delete(firearm)
+    write_audit(db, username=user.username, action="delete", entity_type="firearm",
+                entity_id=firearm_id, detail=f"Deleted {_desc}", request=request)
+    db.commit()
+    return RedirectResponse(url="/firearms", status_code=302)
+
+
+# ── File Upload ───────────────────────────────────────────────────────────────
+
+ALLOWED_EXTENSIONS = {
+    "image/jpeg", "image/png", "image/gif", "image/webp",
+    "application/pdf", "text/plain",
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+}
+
+MAX_FILE_SIZE = 50 * 1024 * 1024  # 50 MB
+
+
+# Magic-byte signatures for the allowed file types. The uploaded file's actual
+# leading bytes are checked against these so a file can't be disguised by simply
+# setting a false Content-Type header (which is client-controlled).
+def _sniff_mime(data: bytes, declared: str) -> bool:
+    """Return True if the file's leading bytes match its declared MIME type.
+
+    Covers the binary types we accept. Plain text and the legacy .doc format
+    have no reliable single signature, so they're validated more loosely:
+    text/plain must decode as UTF-8/Latin-1, and .doc must carry the OLE2
+    compound-document header.
+    """
+    if not data:
+        return False
+
+    if declared == "image/jpeg":
+        return data[:3] == b"\xff\xd8\xff"
+    if declared == "image/png":
+        return data[:8] == b"\x89PNG\r\n\x1a\n"
+    if declared == "image/gif":
+        return data[:6] in (b"GIF87a", b"GIF89a")
+    if declared == "image/webp":
+        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if declared == "application/pdf":
+        return data[:5] == b"%PDF-"
+    if declared == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+        # .docx is a ZIP archive
+        return data[:4] in (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+    if declared == "application/msword":
+        # Legacy .doc — OLE2 compound document magic
+        return data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    if declared == "text/plain":
+        try:
+            data[:4096].decode("utf-8")
+            return True
+        except UnicodeDecodeError:
+            try:
+                data[:4096].decode("latin-1")
+                return True
+            except UnicodeDecodeError:
+                return False
+    return False
+
+
+@app.post("/firearms/{firearm_id}/upload")
+async def upload_firearm_file(
+    request: Request,
+    firearm_id: int,
+    files: List[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    require_write(user)
+    firearm = db.query(Firearm).filter(Firearm.id == firearm_id).first()
+    if not firearm:
+        raise HTTPException(status_code=404)
+
+    for file in files:
+        if file.content_type not in ALLOWED_EXTENSIONS:
+            continue  # skip disallowed types silently
+        contents = await file.read()
+        if len(contents) > MAX_FILE_SIZE:
+            continue  # skip oversized files
+        if not _sniff_mime(contents, file.content_type):
+            continue  # declared type doesn't match actual file contents — skip
+        ext = Path(file.filename).suffix.lower()
+        stored_name = f"firearm_{firearm_id}_{uuid.uuid4().hex}{ext}"
+        dest = UPLOAD_DIR / stored_name
+        with open(dest, "wb") as out:
+            out.write(contents)
+        db.add(Attachment(
+            filename=stored_name,
+            original_filename=file.filename,
+            mime_type=file.content_type,
+            file_size=len(contents),
+            firearm_id=firearm_id,
+        ))
+
+    db.flush()
+
+    # Auto-set primary: if there is now exactly one image, mark it primary
+    image_atts = db.query(Attachment).filter(
+        Attachment.firearm_id == firearm_id,
+        Attachment.mime_type.like("image/%"),
+    ).all()
+    if len(image_atts) == 1:
+        image_atts[0].is_primary = True
+
+    write_audit(db, username=user.username, action="update", entity_type="firearm",
+                entity_id=firearm_id,
+                detail=f"Edited {firearm.manufacturer} {firearm.model} S/N:{firearm.serial_number}",
+                request=request)
+    db.commit()
+    return RedirectResponse(url=f"/firearms/{firearm_id}", status_code=302)
+
+
+@app.post("/attachments/{attachment_id}/description")
+async def update_attachment_description(
+    attachment_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Save an inline description edit for an attachment.
+
+    Redirects back to the parent record's detail page.
+    """
+    require_write(user)
+    att = db.query(Attachment).filter(Attachment.id == attachment_id).first()
+    if not att:
+        raise HTTPException(status_code=404)
+    form = await request.form()
+    att.description = form.get("description", "") or None
+    db.commit()
+    # Redirect back to the right detail page
+    if att.firearm_id:
+        return RedirectResponse(url=f"/firearms/{att.firearm_id}", status_code=302)
+    if att.ffl_id:
+        return RedirectResponse(url=f"/ffls/{att.ffl_id}", status_code=302)
+    if att.individual_id:
+        return RedirectResponse(url=f"/individuals/{att.individual_id}", status_code=302)
+    return RedirectResponse(url="/", status_code=302)
+
+
+@app.get("/attachments/{attachment_id}")
+def serve_attachment(
+    attachment_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Serve inline — opens in browser tab."""
+    att = db.query(Attachment).filter(Attachment.id == attachment_id).first()
+    if not att:
+        raise HTTPException(status_code=404)
+    file_path = _safe_upload_path(att.filename)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+    from starlette.responses import Response
+    data = file_path.read_bytes()
+    return Response(
+        content=data,
+        media_type=att.mime_type or "application/octet-stream",
+        headers={"Content-Disposition": f'inline; filename="{att.original_filename}"'},
+    )
+
+
+@app.get("/attachments/{attachment_id}/download")
+def download_attachment(
+    attachment_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Force download."""
+    att = db.query(Attachment).filter(Attachment.id == attachment_id).first()
+    if not att:
+        raise HTTPException(status_code=404)
+    file_path = _safe_upload_path(att.filename)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+    return FileResponse(str(file_path), media_type=att.mime_type, filename=att.original_filename)
+
+
+@app.post("/attachments/{attachment_id}/set-primary")
+def set_primary_attachment(
+    attachment_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Mark an image attachment as the primary photo for its firearm.
+
+    Clears the is_primary flag on all other attachments for the same
+    firearm before setting it on the selected one.
+    """
+    require_write(user)
+    att = db.query(Attachment).filter(Attachment.id == attachment_id).first()
+    if not att or not att.firearm_id:
+        raise HTTPException(status_code=404)
+    # Clear primary on all other attachments for this firearm
+    db.query(Attachment).filter(
+        Attachment.firearm_id == att.firearm_id,
+        Attachment.id != attachment_id
+    ).update({"is_primary": False})
+    att.is_primary = True
+    db.commit()
+    return RedirectResponse(url=f"/firearms/{att.firearm_id}", status_code=302)
+
+
+@app.post("/attachments/{attachment_id}/delete")
+def delete_attachment(
+    attachment_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Delete a single attachment record and its file from disk.
+
+    Redirects back to the appropriate detail page (firearm, FFL, or individual)
+    based on which foreign key is set on the attachment.
+    """
+    require_write(user)
+    att = db.query(Attachment).filter(Attachment.id == attachment_id).first()
+    if not att:
+        raise HTTPException(status_code=404)
+    firearm_id = att.firearm_id
+    ffl_id = att.ffl_id
+    individual_id = att.individual_id
+    file_path = UPLOAD_DIR / att.filename
+    if file_path.exists():
+        file_path.unlink()
+    db.delete(att)
+    db.commit()
+    if firearm_id:
+        return RedirectResponse(url=f"/firearms/{firearm_id}", status_code=302)
+    if ffl_id:
+        return RedirectResponse(url=f"/ffls/{ffl_id}", status_code=302)
+    if individual_id:
+        return RedirectResponse(url=f"/individuals/{individual_id}", status_code=302)
+    return RedirectResponse(url="/", status_code=302)
+
+
+# ── FFL Routes ────────────────────────────────────────────────────────────────
+
+@app.get("/ffls", response_class=HTMLResponse)
+def ffls_list(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    q: str = ""
+):
+    """List all FFL dealers, optionally filtered by a search query."""
+    query = db.query(FFL)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(
+            FFL.business_name.ilike(like),
+            FFL.ffl_number.ilike(like),
+            FFL.city.ilike(like),
+        ))
+    ffls = query.order_by(FFL.business_name).all()
+    return templates.TemplateResponse("ffls_list.html", {
+        "request": request, "user": user, "ffls": ffls, "q": q
+    })
+
+
+@app.get("/ffls/new", response_class=HTMLResponse)
+def ffl_new(request: Request, user: User = Depends(get_current_user)):
+    """Render the Add FFL form."""
+    return templates.TemplateResponse("ffl_form.html", {
+        "request": request, "user": user, "ffl": None
+    })
+
+
+@app.post("/ffls/new")
+async def ffl_create(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Handle Add FFL form submission. Creates a new FFL dealer record."""
+    require_write(user)
+    form = await request.form()
+    def f(k): return form.get(k, "") or None
+
+    ffl = FFL(
+        business_name=form.get("business_name", ""),
+        ffl_number=form.get("ffl_number", ""),
+        license_type=f("license_type"),
+        contact_name=f("contact_name"),
+        phone=f("phone"),
+        email=f("email"),
+        address_line1=f("address_line1"),
+        address_line2=f("address_line2"),
+        city=f("city"),
+        state=f("state"),
+        zip_code=f("zip_code"),
+        expiration_date=date.fromisoformat(form.get("expiration_date")) if form.get("expiration_date") else None,
+        notes=f("notes"),
+    )
+    db.add(ffl)
+    db.commit()
+    db.refresh(ffl)
+    write_audit(db, username=user.username, action="create", entity_type="ffl",
+                entity_id=ffl.id, detail=f"Added FFL {ffl.business_name}", request=request)
+    db.commit()
+    return RedirectResponse(url=f"/ffls/{ffl.id}", status_code=302)
+
+
+@app.get("/ffls/{ffl_id}", response_class=HTMLResponse)
+def ffl_detail(
+    request: Request,
+    ffl_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    """Render the FFL dealer detail page with contact info and attachments."""
+    ffl = db.query(FFL).options(joinedload(FFL.attachments)).filter(FFL.id == ffl_id).first()
+    if not ffl:
+        raise HTTPException(status_code=404)
+    associated = db.query(Firearm).filter(
+        (Firearm.acquired_from_ffl_id == ffl_id) |
+        (Firearm.disposed_to_ffl_id == ffl_id)
+    ).order_by(
+        case((Firearm.item_number.op('~')(r'^[0-9]+$'), cast(Firearm.item_number, Integer)), else_=999999)
+    ).all()
+    return templates.TemplateResponse("ffl_detail.html", {
+        "request": request, "user": user, "ffl": ffl, "associated_firearms": associated
+    })
+
+
+@app.get("/ffls/{ffl_id}/edit", response_class=HTMLResponse)
+def ffl_edit(
+    request: Request,
+    ffl_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    """Render the Edit FFL form pre-populated with existing values."""
+    ffl = db.query(FFL).filter(FFL.id == ffl_id).first()
+    if not ffl:
+        raise HTTPException(status_code=404)
+    return templates.TemplateResponse("ffl_form.html", {
+        "request": request, "user": user, "ffl": ffl
+    })
+
+
+@app.post("/ffls/{ffl_id}/edit")
+async def ffl_update(
+    request: Request,
+    ffl_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Handle Edit FFL form submission. Updates all dealer fields."""
+    require_write(user)
+    ffl = db.query(FFL).filter(FFL.id == ffl_id).first()
+    if not ffl:
+        raise HTTPException(status_code=404)
+
+    form = await request.form()
+    def f(k): return form.get(k, "") or None
+
+    # Capture prior license identity before overwriting, to detect a renewal.
+    old_number = ffl.ffl_number
+    old_expiration = ffl.expiration_date
+
+    ffl.business_name = form.get("business_name", ffl.business_name)
+    ffl.ffl_number = form.get("ffl_number", ffl.ffl_number)
+    ffl.license_type = f("license_type")
+    ffl.contact_name = f("contact_name")
+    ffl.phone = f("phone")
+    ffl.email = f("email")
+    ffl.address_line1 = f("address_line1")
+    ffl.address_line2 = f("address_line2")
+    ffl.city = f("city")
+    ffl.state = f("state")
+    ffl.zip_code = f("zip_code")
+    ffl.expiration_date = date.fromisoformat(form.get("expiration_date")) if form.get("expiration_date") else None
+    ffl.notes = f("notes")
+
+    # If the license number or expiration changed, record the prior values as
+    # a renewal-history entry so the full chain of license numbers is kept.
+    if ffl.ffl_number != old_number or ffl.expiration_date != old_expiration:
+        db.add(FFLLicenseHistory(
+            ffl_id=ffl.id,
+            old_ffl_number=old_number,
+            old_expiration_date=old_expiration,
+        ))
+        detail = f"Renewed/updated license for {ffl.business_name}"
+        if ffl.ffl_number != old_number:
+            detail += f" ({old_number} -> {ffl.ffl_number})"
+    else:
+        detail = f"Edited FFL {ffl.business_name}"
+
+    write_audit(db, username=user.username, action="update", entity_type="ffl",
+                entity_id=ffl.id, detail=detail, request=request)
+    db.commit()
+    return RedirectResponse(url=f"/ffls/{ffl_id}", status_code=302)
+
+
+@app.post("/ffls/{ffl_id}/upload")
+async def upload_ffl_file(
+    request: Request,
+    ffl_id: int,
+    files: List[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Handle bulk file upload for an FFL dealer (license scans, etc.)."""
+    require_write(user)
+    ffl = db.query(FFL).filter(FFL.id == ffl_id).first()
+    if not ffl:
+        raise HTTPException(status_code=404)
+
+    for file in files:
+        if file.content_type not in ALLOWED_EXTENSIONS:
+            continue
+        contents = await file.read()
+        if len(contents) > MAX_FILE_SIZE:
+            continue
+        if not _sniff_mime(contents, file.content_type):
+            continue  # declared type doesn't match actual file contents
+        ext = Path(file.filename).suffix.lower()
+        stored_name = f"ffl_{ffl_id}_{uuid.uuid4().hex}{ext}"
+        dest = UPLOAD_DIR / stored_name
+        with open(dest, "wb") as out:
+            out.write(contents)
+        db.add(Attachment(
+            filename=stored_name, original_filename=file.filename,
+            mime_type=file.content_type, file_size=len(contents),
+            ffl_id=ffl_id,
+        ))
+
+    db.commit()
+    return RedirectResponse(url=f"/ffls/{ffl_id}", status_code=302)
+
+
+@app.post("/ffls/{ffl_id}/delete")
+def ffl_delete(
+    request: Request,
+    ffl_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Delete an FFL dealer record, its attachments, and attachment files from disk.
+
+    Blocked if any firearm record still references this FFL as an acquisition
+    or disposition source — those firearms must be reassigned or deleted first.
+    """
+    require_write(user)
+    ffl = db.query(FFL).options(
+        joinedload(FFL.attachments)
+    ).filter(FFL.id == ffl_id).first()
+    if not ffl:
+        raise HTTPException(status_code=404)
+    # Check for firearms still linked to this FFL
+    linked = db.query(Firearm).filter(
+        (Firearm.acquired_from_ffl_id == ffl_id) |
+        (Firearm.disposed_to_ffl_id == ffl_id)
+    ).count()
+    if linked > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot delete: {linked} firearm(s) reference this FFL. "
+                   "Reassign or delete those firearms first."
+        )
+    for att in ffl.attachments:
+        try:
+            fp = _safe_upload_path(att.filename)
+            if fp.exists():
+                fp.unlink()
+        except Exception:
+            pass
+    _ffl_name = ffl.business_name
+    db.delete(ffl)
+    write_audit(db, username=user.username, action="delete", entity_type="ffl",
+                entity_id=ffl_id, detail=f"Deleted FFL {_ffl_name}", request=request)
+    db.commit()
+    return RedirectResponse(url="/ffls", status_code=302)
+
+
+# ── Individual Routes ─────────────────────────────────────────────────────────
+
+@app.get("/individuals", response_class=HTMLResponse)
+def individuals_list(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    q: str = ""
+):
+    """List all individuals, optionally filtered by a search query."""
+    query = db.query(Individual)
+    if q:
+        like = f"%{q}%"
+        query = query.filter(or_(
+            Individual.first_name.ilike(like),
+            Individual.last_name.ilike(like),
+            Individual.dl_number.ilike(like),
+        ))
+    people = query.order_by(Individual.last_name, Individual.first_name).all()
+    return templates.TemplateResponse("individuals_list.html", {
+        "request": request, "user": user, "people": people, "q": q
+    })
+
+
+@app.get("/individuals/new", response_class=HTMLResponse)
+def individual_new(request: Request, user: User = Depends(get_current_user)):
+    """Render the Add Individual form."""
+    return templates.TemplateResponse("individual_form.html", {
+        "request": request, "user": user, "individual": None
+    })
+
+
+@app.post("/individuals/new")
+async def individual_create(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Handle Add Individual form submission. Creates a new individual record."""
+    require_write(user)
+    form = await request.form()
+    def f(k): return form.get(k, "") or None
+
+    ind = Individual(
+        first_name=form.get("first_name", ""),
+        last_name=form.get("last_name", ""),
+        middle_name=f("middle_name"),
+        date_of_birth=date.fromisoformat(form.get("date_of_birth")) if form.get("date_of_birth") else None,
+        phone=f("phone"),
+        email=f("email"),
+        address_line1=f("address_line1"),
+        address_line2=f("address_line2"),
+        city=f("city"),
+        state=f("state"),
+        zip_code=f("zip_code"),
+        dl_number=f("dl_number"),
+        dl_state=f("dl_state"),
+        dl_expiration=date.fromisoformat(form.get("dl_expiration")) if form.get("dl_expiration") else None,
+        notes=f("notes"),
+    )
+    db.add(ind)
+    db.commit()
+    db.refresh(ind)
+    write_audit(db, username=user.username, action="create", entity_type="individual",
+                entity_id=ind.id,
+                detail=f"Added {ind.first_name} {ind.last_name}", request=request)
+    db.commit()
+    return RedirectResponse(url=f"/individuals/{ind.id}", status_code=302)
+
+
+@app.get("/individuals/{individual_id}", response_class=HTMLResponse)
+def individual_detail(
+    request: Request,
+    individual_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    """Render the individual detail page with contact info and attachments."""
+    ind = db.query(Individual).options(joinedload(Individual.attachments)).filter(Individual.id == individual_id).first()
+    if not ind:
+        raise HTTPException(status_code=404)
+    associated = db.query(Firearm).filter(
+        (Firearm.acquired_from_individual_id == individual_id) |
+        (Firearm.disposed_to_individual_id == individual_id)
+    ).order_by(
+        case((Firearm.item_number.op('~')(r'^[0-9]+$'), cast(Firearm.item_number, Integer)), else_=999999)
+    ).all()
+    return templates.TemplateResponse("individual_detail.html", {
+        "request": request, "user": user, "individual": ind, "associated_firearms": associated
+    })
+
+
+@app.get("/individuals/{individual_id}/edit", response_class=HTMLResponse)
+def individual_edit(
+    request: Request,
+    individual_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user)
+):
+    """Render the Edit Individual form pre-populated with existing values."""
+    ind = db.query(Individual).filter(Individual.id == individual_id).first()
+    if not ind:
+        raise HTTPException(status_code=404)
+    return templates.TemplateResponse("individual_form.html", {
+        "request": request, "user": user, "individual": ind
+    })
+
+
+@app.post("/individuals/{individual_id}/edit")
+async def individual_update(
+    request: Request,
+    individual_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Handle Edit Individual form submission. Updates all contact and ID fields."""
+    require_write(user)
+    ind = db.query(Individual).filter(Individual.id == individual_id).first()
+    if not ind:
+        raise HTTPException(status_code=404)
+
+    form = await request.form()
+    def f(k): return form.get(k, "") or None
+
+    ind.first_name = form.get("first_name", ind.first_name)
+    ind.last_name = form.get("last_name", ind.last_name)
+    ind.middle_name = f("middle_name")
+    ind.date_of_birth = date.fromisoformat(form.get("date_of_birth")) if form.get("date_of_birth") else None
+    ind.phone = f("phone")
+    ind.email = f("email")
+    ind.address_line1 = f("address_line1")
+    ind.address_line2 = f("address_line2")
+    ind.city = f("city")
+    ind.state = f("state")
+    ind.zip_code = f("zip_code")
+    ind.dl_number = f("dl_number")
+    ind.dl_state = f("dl_state")
+    ind.dl_expiration = date.fromisoformat(form.get("dl_expiration")) if form.get("dl_expiration") else None
+    ind.notes = f("notes")
+
+    write_audit(db, username=user.username, action="update", entity_type="individual",
+                entity_id=ind.id,
+                detail=f"Edited {ind.first_name} {ind.last_name}", request=request)
+    db.commit()
+    return RedirectResponse(url=f"/individuals/{individual_id}", status_code=302)
+
+
+@app.post("/individuals/{individual_id}/upload")
+async def upload_individual_file(
+    request: Request,
+    individual_id: int,
+    files: List[UploadFile] = File(...),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Handle bulk file upload for an individual (DL scans, etc.)."""
+    require_write(user)
+    ind = db.query(Individual).filter(Individual.id == individual_id).first()
+    if not ind:
+        raise HTTPException(status_code=404)
+
+    for file in files:
+        if file.content_type not in ALLOWED_EXTENSIONS:
+            continue
+        contents = await file.read()
+        if len(contents) > MAX_FILE_SIZE:
+            continue
+        if not _sniff_mime(contents, file.content_type):
+            continue  # declared type doesn't match actual file contents
+        ext = Path(file.filename).suffix.lower()
+        stored_name = f"ind_{individual_id}_{uuid.uuid4().hex}{ext}"
+        dest = UPLOAD_DIR / stored_name
+        with open(dest, "wb") as out:
+            out.write(contents)
+        db.add(Attachment(
+            filename=stored_name, original_filename=file.filename,
+            mime_type=file.content_type, file_size=len(contents),
+            individual_id=individual_id,
+        ))
+
+    db.commit()
+    return RedirectResponse(url=f"/individuals/{individual_id}", status_code=302)
+
+
+@app.post("/individuals/{individual_id}/delete")
+def individual_delete(
+    request: Request,
+    individual_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Delete an individual record, their attachments, and files from disk.
+
+    Blocked if any firearm still references this individual as an acquisition
+    or disposition party — those firearms must be reassigned or deleted first.
+    """
+    require_write(user)
+    ind = db.query(Individual).options(
+        joinedload(Individual.attachments)
+    ).filter(Individual.id == individual_id).first()
+    if not ind:
+        raise HTTPException(status_code=404)
+    linked = db.query(Firearm).filter(
+        (Firearm.acquired_from_individual_id == individual_id) |
+        (Firearm.disposed_to_individual_id == individual_id)
+    ).count()
+    if linked > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot delete: {linked} firearm(s) reference this individual. "
+                   "Reassign or delete those firearms first."
+        )
+    for att in ind.attachments:
+        try:
+            fp = _safe_upload_path(att.filename)
+            if fp.exists():
+                fp.unlink()
+        except Exception:
+            pass
+    _ind_name = f"{ind.first_name} {ind.last_name}"
+    db.delete(ind)
+    write_audit(db, username=user.username, action="delete", entity_type="individual",
+                entity_id=individual_id, detail=f"Deleted {_ind_name}", request=request)
+    db.commit()
+    return RedirectResponse(url="/individuals", status_code=302)
+
+
+# ── Reports ────────────────────────────────────────────────────────────────────
+
+@app.get("/reports", response_class=HTMLResponse)
+def reports_page(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db)
+):
+    """Render the reports landing page."""
+    return templates.TemplateResponse("reports.html", {
+        "request": request, "user": user
+    })
+
+
+@app.get("/reports/ad-record")
+def report_ad_record(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    include_disposed: str = "true",
+    filter_type: str = "all",
+):
+    """Generate and stream an ATF A&D record PDF.
+
+    Query parameters:
+        include_disposed: "true" to include disposed firearms (default "true")
+        filter_type:      "all", "cr", or "nfa"
+    """
+
+    query = db.query(Firearm).options(
+        joinedload(Firearm.acquired_from_ffl),
+        joinedload(Firearm.acquired_from_individual),
+        joinedload(Firearm.disposed_to_ffl),
+        joinedload(Firearm.disposed_to_individual),
+    )
+    if include_disposed != "true":
+        query = query.filter(Firearm.is_active == True)
+    if filter_type == "cr":
+        query = query.filter(Firearm.is_curio_relic == True)
+    elif filter_type == "nfa":
+        query = query.filter(Firearm.is_nfa == True)
+
+    firearms = query.order_by(Firearm.item_number).all()
+    pdf_bytes = generate_ad_record(firearms, user)
+
+    from app.reports import WEASYPRINT_AVAILABLE
+    media_type = "application/pdf" if WEASYPRINT_AVAILABLE else "text/html"
+    ext = "pdf" if WEASYPRINT_AVAILABLE else "html"
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=pdf_bytes,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="AD_Record_{ts}.{ext}"'}
+    )
+
+
+@app.get("/reports/insurance")
+def report_insurance(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Generate and stream an insurance valuation PDF for active firearms."""
+    firearms = db.query(Firearm).options(joinedload(Firearm.attachments)).filter(Firearm.is_active == True).order_by(Firearm.item_number).all()
+    pdf_bytes = generate_insurance_report(firearms, user)
+
+    from app.reports import WEASYPRINT_AVAILABLE
+    media_type = "application/pdf" if WEASYPRINT_AVAILABLE else "text/html"
+    ext = "pdf" if WEASYPRINT_AVAILABLE else "html"
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=pdf_bytes,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="Insurance_Report_{ts}.{ext}"'}
+    )
+
+
+# Shareable list: the ONLY fields that may ever be exported. Anything not in
+# this allow-list (serial numbers, values, prices, acquisition/disposition
+# details, dates, location, notes, NFA tax/trust details) can never appear in
+# the output, regardless of what the request asks for.
+SHARE_ALWAYS = [
+    ("manufacturer", "Manufacturer"),
+    ("model",        "Model"),
+    ("type",         "Type"),
+    ("caliber",      "Caliber"),
+]
+SHARE_OPTIONAL = {
+    "country":   "Country",
+    "year":      "Year",
+    "action":    "Action",
+    "barrel":    "Barrel",
+    "condition": "Condition",
+    "cr":        "C&R",
+    "nfa":       "NFA",
+    "item":      "Item #",
+}
+
+
+def _share_value(f, key):
+    """Return the display value of one allow-listed field for a firearm."""
+    if key == "manufacturer": return f.manufacturer or ""
+    if key == "model":        return f.model or ""
+    if key == "type":         return f.firearm_type.value if f.firearm_type else ""
+    if key == "caliber":      return f.caliber_gauge or ""
+    if key == "country":      return f.country_of_manufacture or ""
+    if key == "year":         return f.year_of_manufacture or ""
+    if key == "action":       return f.action or ""
+    if key == "barrel":       return f'{f.barrel_length}"' if f.barrel_length else ""
+    if key == "condition":    return f.condition or ""
+    if key == "cr":           return "Yes" if f.is_curio_relic else "No"
+    if key == "nfa":          return "Yes" if f.is_nfa else "No"
+    if key == "item":         return str(f.item_number) if f.item_number is not None else ""
+    return ""
+
+
+@app.get("/reports/share-list")
+def report_share_list(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    fmt: str = "csv",
+    include_disposed: str = "false",
+    cols: List[str] = Query(default=[]),
+):
+    """Export a shareable collection list as CSV or plain text.
+
+    Contains only descriptive fields (manufacturer, model, type, caliber, plus
+    any optional allow-listed columns the user ticks). Never includes serial
+    numbers, values, prices, sources, dates, location, or notes.
+    """
+    fmt = "text" if fmt == "text" else "csv"
+    # Keep only recognised optional columns, in a fixed display order
+    chosen = [k for k in SHARE_OPTIONAL if k in set(cols)]
+    fields = SHARE_ALWAYS + [(k, SHARE_OPTIONAL[k]) for k in chosen]
+
+    q = db.query(Firearm)
+    if include_disposed != "true":
+        q = q.filter(Firearm.is_active == True)
+    firearms = q.all()
+    firearms.sort(key=lambda f: ((f.manufacturer or "").lower(), (f.model or "").lower()))
+
+    rows = [[_share_value(f, k) for k, _ in fields] for f in firearms]
+    ts = datetime.now()
+
+    if fmt == "csv":
+        import csv
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow([label for _, label in fields])
+        w.writerows(rows)
+        # UTF-8 BOM so Excel opens accented names (e.g. Fabrica de Armas) correctly
+        content = ("\ufeff" + buf.getvalue()).encode("utf-8")
+        media_type, ext = "text/csv; charset=utf-8", "csv"
+    else:
+        lines = [f"Collection List - {len(rows)} firearm{'s' if len(rows) != 1 else ''}",
+                 f"Generated {ts.strftime('%m/%d/%Y')}", ""]
+        extra_labels = [label for _, label in fields[4:]]
+        for r in rows:
+            mfr, model, ftype, cal = r[:4]
+            line = " ".join(x for x in (mfr, model) if x) or "(unnamed)"
+            details = [x for x in (ftype, cal) if x]
+            for label, val in zip(extra_labels, r[4:]):
+                if not val:
+                    continue
+                if label in ("C&R", "NFA"):
+                    if val == "Yes":
+                        details.append(label)
+                elif label == "Item #":
+                    line = f"#{val} {line}"
+                else:
+                    details.append(val)
+            lines.append(line + (" - " + ", ".join(details) if details else ""))
+        content = ("\n".join(lines) + "\n").encode("utf-8")
+        media_type, ext = "text/plain; charset=utf-8", "txt"
+
+    write_audit(db, username=user.username, action="export", entity_type="report",
+                detail=f"Shareable list ({ext}, {len(rows)} items, columns: "
+                       f"{', '.join(label for _, label in fields)})",
+                request=request)
+    db.commit()
+
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition":
+                 f'attachment; filename="Collection_List_{ts.strftime("%Y%m%d")}.{ext}"'},
+    )
+
+
+# ── Backup & Restore ─────────────────────────────────────────────────────────
+
+def _pg_env():
+    """Return env with PGPASSWORD set for pg_dump / psql."""
+    e = os.environ.copy()
+    e["PGPASSWORD"] = os.getenv("DB_PASSWORD", "")
+    return e
+
+
+@app.get("/settings/backup")
+def backup_page(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    msg: str = "",
+    error: str = "",
+):
+    """Render the Backup & Restore settings page (admin only)."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+    return templates.TemplateResponse("settings_backup.html", {
+        "request": request, "user": user, "msg": msg, "error": error
+    })
+
+
+@app.get("/settings/backup/database")
+def backup_database(
+    user: User = Depends(get_current_user),
+):
+    """Stream a pg_dump SQL backup."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+    host = os.getenv("DB_HOST", "db")
+    dbname = os.getenv("DB_NAME", "crvault")
+    dbuser = os.getenv("DB_USER", "crvault")
+
+    try:
+        result = subprocess.run(
+                ["pg_dump", "-h", host, "-U", dbuser, "-d", dbname,
+                 "--clean", "--if-exists"],
+                capture_output=True, env=_pg_env(), timeout=120
+            )
+        if result.returncode != 0:
+            raise HTTPException(status_code=500,
+                detail=f"pg_dump failed: {result.stderr.decode()}")
+    except FileNotFoundError:
+        raise HTTPException(status_code=500,
+            detail="pg_dump not found. Install postgresql-client in the container.")
+
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=result.stdout,
+        media_type="application/sql",
+        headers={"Content-Disposition": f'attachment; filename="crvault_db_{ts}.sql"'}
+    )
+
+
+@app.get("/settings/backup/full")
+def backup_full(
+    user: User = Depends(get_current_user),
+):
+    """Stream a zip containing the SQL dump + all uploaded files."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+    host = os.getenv("DB_HOST", "db")
+    dbname = os.getenv("DB_NAME", "crvault")
+    dbuser = os.getenv("DB_USER", "crvault")
+
+    try:
+        result = subprocess.run(
+                ["pg_dump", "-h", host, "-U", dbuser, "-d", dbname,
+                 "--clean", "--if-exists"],
+                capture_output=True, env=_pg_env(), timeout=120
+            )
+        if result.returncode != 0:
+            raise HTTPException(status_code=500,
+                detail=f"pg_dump failed: {result.stderr.decode()}")
+    except FileNotFoundError:
+        raise HTTPException(status_code=500,
+            detail="pg_dump not found.")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
+        zf.writestr(f"crvault_db_{ts_str}.sql", result.stdout)
+        if UPLOAD_DIR.exists():
+            for f in UPLOAD_DIR.rglob("*"):
+                if f.is_file():
+                    zf.write(f, Path("uploads") / f.relative_to(UPLOAD_DIR))
+
+    buf.seek(0)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return Response(
+        content=buf.read(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="crvault_full_{ts}.zip"'}
+    )
+
+
+
+@app.post("/settings/backup/restore")
+async def restore_database(
+    request: Request,
+    user: User = Depends(get_current_user),
+):
+    """Restore the database from an uploaded .sql file.
+
+    The file is written to a temporary path and then processed by a
+    background daemon thread so the HTTP response is returned immediately.
+    The thread disposes the SQLAlchemy connection pool, runs psql, and
+    deletes the temp file when done. The browser auto-redirects to the
+    main page after 8 seconds.
+    """
+    import threading
+
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+    form = await request.form()
+    confirm = form.get("confirm", "")
+    sql_file = form.get("sql_file")
+
+    if confirm != "RESTORE":
+        return RedirectResponse(url="/settings/backup?error=You+must+type+RESTORE+to+confirm", status_code=302)
+
+    if not sql_file or not hasattr(sql_file, "filename") or not sql_file.filename.endswith(".sql"):
+        return RedirectResponse(url="/settings/backup?error=Only+.sql+files+are+accepted", status_code=302)
+
+    contents = await sql_file.read()
+
+    # Write to temp file that the background thread will read and delete
+    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".sql")
+    os.write(tmp_fd, contents)
+    os.close(tmp_fd)
+
+    dbuser = os.getenv("DB_USER", "crvault")
+    dbname = os.getenv("DB_NAME", "crvault")
+    dbpass = os.getenv("DB_PASSWORD", "")
+    dbhost = os.getenv("DB_HOST", "db")
+
+    def background_restore(sql_path):
+        """Run psql to restore the database in a background daemon thread.
+
+        Sleeps 1 second first to ensure the HTTP response is flushed before
+        the connection pool is disposed. All exceptions are caught and logged
+        so a restore failure never crashes the web process.
+
+        Args:
+            sql_path: Absolute path to the temporary .sql file on disk.
+        """
+        import logging
+        import subprocess
+        import time
+        bg_log = logging.getLogger("restore")
+
+        # Brief pause so the success page reaches the browser before
+        # we dispose the connection pool and run psql
+        time.sleep(1)
+
+        try:
+            from app.database import engine
+            engine.dispose(close=True)
+        except Exception as e:
+            bg_log.warning("RESTORE: pool dispose error: %s", e)
+
+        env = os.environ.copy()
+        env["PGPASSWORD"] = dbpass
+
+        try:
+            result = subprocess.run(
+                ["psql", "-h", dbhost, "-U", dbuser, "-d", dbname,
+                 "-f", sql_path, "-v", "ON_ERROR_STOP=0"],
+                capture_output=True,
+                env=env,
+                timeout=120,
+            )
+            bg_log.warning(
+                "RESTORE: psql finished, exit=%d stderr=%s",
+                result.returncode,
+                result.stderr.decode()[:200],
+            )
+        except Exception as e:
+            bg_log.warning("RESTORE: psql exception: %s", e)
+        finally:
+            try:
+                os.unlink(sql_path)
+            except Exception:
+                pass
+
+    # Fire and forget — return response immediately
+    t = threading.Thread(target=background_restore, args=(tmp_path,), daemon=True)
+    t.start()
+    return HTMLResponse(content="""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Restoring...</title>
+    <style>
+        body{background:#0e0f11;color:#dde1ec;font-family:sans-serif;
+             display:flex;align-items:center;justify-content:center;min-height:100vh;}
+        .box{background:#16181d;border:1px solid #2a2d38;border-radius:8px;
+             padding:40px;text-align:center;max-width:420px;}
+        .title{color:#3a9c5c;font-size:24px;margin-bottom:12px;}
+        .sub{color:#6b7280;font-size:14px;line-height:1.8;}
+        a{color:#c8922a;}
+    </style>
+    <script>
+        setTimeout(function(){ window.location.href = '/'; }, 8000);
+    </script>
+</head>
+<body>
+    <div class="box">
+        <div class="title">&#10003; Restore Started</div>
+        <p class="sub">
+            The database is being restored in the background.<br><br>
+            You will be redirected to login in a few seconds.<br><br>
+            <a href="/">Click here if not redirected</a>
+        </p>
+    </div>
+</body>
+</html>""", status_code=200)
+
+
+@app.post("/settings/backup/restore-full")
+async def restore_full(
+    request: Request,
+    user: User = Depends(get_current_user),
+):
+    """Restore from a full .zip backup (database + uploaded files)."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+    form = await request.form()
+    confirm = form.get("confirm", "")
+    zip_file = form.get("zip_file")
+
+    if confirm != "RESTORE":
+        return RedirectResponse(url="/settings/backup?error=You+must+type+RESTORE+to+confirm", status_code=302)
+
+    if not zip_file or not hasattr(zip_file, "filename") or not zip_file.filename.endswith(".zip"):
+        return RedirectResponse(url="/settings/backup?error=Only+.zip+files+are+accepted", status_code=302)
+
+    contents = await zip_file.read()
+    if len(contents) > 2 * 1024 * 1024 * 1024:  # 2 GB limit
+        return RedirectResponse(url="/settings/backup?error=File+too+large+(2+GB+max)", status_code=302)
+
+    # Write zip to temp file
+    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
+    os.write(tmp_fd, contents)
+    os.close(tmp_fd)
+
+    dbuser = os.getenv("DB_USER", "crvault")
+    dbname = os.getenv("DB_NAME", "crvault")
+    dbpass = os.getenv("DB_PASSWORD", "")
+    dbhost = os.getenv("DB_HOST", "db")
+    upload_dir = UPLOAD_DIR
+
+    def background_restore_full(zip_path):
+        import logging, subprocess, time
+        log = logging.getLogger("restore")
+        log.warning("RESTORE FULL: background thread started")
+        time.sleep(1)
+
+        try:
+            # Extract SQL and files from zip
+            with zipfile.ZipFile(zip_path, 'r') as zf:
+                names = zf.namelist()
+                # Find the .sql file
+                sql_names = [n for n in names if n.endswith('.sql')]
+                if not sql_names:
+                    log.warning("RESTORE FULL: no .sql file found in zip")
+                    return
+                sql_name = sql_names[0]
+
+                # Write SQL to temp file
+                sql_fd, sql_path = tempfile.mkstemp(suffix=".sql")
+                os.write(sql_fd, zf.read(sql_name))
+                os.close(sql_fd)
+
+                # Extract uploaded files
+                upload_count = 0
+                for name in names:
+                    if name.startswith("uploads/") and not name.endswith("/"):
+                        rel = name[len("uploads/"):]
+                        dest = upload_dir / rel
+                        dest.parent.mkdir(parents=True, exist_ok=True)
+                        dest.write_bytes(zf.read(name))
+                        upload_count += 1
+                log.warning("RESTORE FULL: extracted %d upload files", upload_count)
+
+            # Dispose pool then run psql
+            try:
+                from app.database import engine
+                engine.dispose(close=True)
+            except Exception as e:
+                log.warning("RESTORE FULL: dispose error: %s", e)
+
+            env = os.environ.copy()
+            env["PGPASSWORD"] = dbpass
+            result = subprocess.run(
+                ["psql", "-h", dbhost, "-U", dbuser, "-d", dbname,
+                 "-f", sql_path, "-v", "ON_ERROR_STOP=0"],
+                capture_output=True, env=env, timeout=120,
+            )
+            log.warning("RESTORE FULL: psql done, exit=%d", result.returncode)
+            if result.stderr:
+                log.warning("RESTORE FULL: stderr=%s", result.stderr.decode()[:200])
+
+        except Exception as e:
+            log.warning("RESTORE FULL: exception: %s", e)
+        finally:
+            try:
+                os.unlink(zip_path)
+            except Exception:
+                pass
+            try:
+                os.unlink(sql_path)
+            except Exception:
+                pass
+
+    import threading
+    t = threading.Thread(target=background_restore_full, args=(tmp_path,), daemon=True)
+    t.start()
+
+    return HTMLResponse(content="""<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Restoring...</title>
+    <style>
+        body{background:#0e0f11;color:#dde1ec;font-family:sans-serif;
+             display:flex;align-items:center;justify-content:center;min-height:100vh;}
+        .box{background:#16181d;border:1px solid #2a2d38;border-radius:8px;
+             padding:40px;text-align:center;max-width:420px;}
+        .title{color:#3a9c5c;font-size:24px;margin-bottom:12px;}
+        .sub{color:#6b7280;font-size:14px;line-height:1.8;}
+        a{color:#c8922a;}
+    </style>
+    <script>
+        setTimeout(function(){ window.location.href = '/'; }, 10000);
+    </script>
+</head>
+<body>
+    <div class="box">
+        <div class="title">&#10003; Full Restore Started</div>
+        <p class="sub">
+            The database and files are being restored in the background.<br><br>
+            Redirecting to the main page in a few seconds&hellip;<br><br>
+            <a href="/">Click here if not redirected</a>
+        </p>
+    </div>
+</body>
+</html>""", status_code=200)
+
+
+
+
+@app.get("/help")
+def help_manual(user: User = Depends(get_current_user)):
+    """Serve the C&R Vault User Manual PDF inline in the browser."""
+    from fastapi.responses import FileResponse
+    for candidate in [
+        Path("/app/CR_Vault_User_Manual.pdf"),
+        Path("/app/app/static/CR_Vault_User_Manual.pdf"),
+        Path("CR_Vault_User_Manual.pdf"),
+        Path("app/static/CR_Vault_User_Manual.pdf"),
+    ]:
+        if candidate.exists():
+            return FileResponse(
+                path=str(candidate),
+                media_type="application/pdf",
+                headers={"Content-Disposition": 'inline; filename="CR_Vault_User_Manual.pdf"'},
+            )
+    from fastapi.responses import HTMLResponse
+    return HTMLResponse(
+        "<h2>User Manual Not Found</h2>"
+        "<p>Copy <b>CR_Vault_User_Manual.pdf</b> to the app root: "
+        "<code>C:/C&amp;R/CR_Vault_User_Manual.pdf</code> on Windows or "
+        "<code>/opt/crvault/CR_Vault_User_Manual.pdf</code> on Linux.</p>",
+        status_code=404
+    )
+
+
+# ── FFL Directory ─────────────────────────────────────────────────────────────
+
+@app.post("/settings/ffl-directory/import")
+async def ffl_directory_import(
+    request: Request,
+    ffl_file: UploadFile = File(...),
+    form_mode: str = Form("merge"),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Import the ATF monthly FFL data file (.csv or .txt) into the local directory.
+
+    Handles both the current CSV format and the legacy fixed-width TXT format.
+    Reconstructs the 15-digit FFL number from its component fields. In "merge"
+    mode (default) new entries are added and existing ones are updated by FFL
+    number, keeping entries not present in the file; in "replace" mode the
+    directory is cleared first for a clean reload.
+
+    CSV columns: LIC_REGN,LIC_DIST,LIC_CNTY,LIC_TYPE,LIC_XPRDTE,LIC_SEQN,
+                 LICENSE_NAME,BUSINESS_NAME,PREMISE_STREET,PREMISE_CITY,
+                 PREMISE_STATE,PREMISE_ZIP_CODE,MAIL_STREET,MAIL_CITY,
+                 MAIL_STATE,MAIL_ZIP_CODE,VOICE_PHONE
+    """
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+    contents = await ffl_file.read()
+    try:
+        text = contents.decode("utf-8-sig")  # handle BOM if present
+    except Exception:
+        text = contents.decode("latin-1", errors="replace")
+
+    import csv as _csv, io as _io
+
+    lines = text.splitlines()
+    if not lines:
+        return RedirectResponse(
+            url="/settings/ffl-directory?error=File+appears+to+be+empty",
+            status_code=302
+        )
+
+    # Detect format by checking if first line looks like a CSV header
+    first = lines[0].strip()
+    is_csv = ',' in first and 'LIC_REGN' in first.upper()
+    is_txt_header = 'LIC_REGN' in first.upper() and ',' not in first
+
+    def parse_row(row):
+        """Convert a parsed row list into an FFLDirectory dict."""
+        if len(row) < 17:
+            return None
+        try:
+            regn = row[0].strip()
+            dist = row[1].strip().zfill(2)
+            cnty = row[2].strip().zfill(3)
+            typ  = row[3].strip()
+            xpr  = row[4].strip()
+            seqn = row[5].strip().zfill(5)
+            ffl_num = f"{regn}-{dist}-{cnty}-{typ}-{xpr}-{seqn}"
+            def v(i): return row[i].strip() or None
+            return {
+                "ffl_number":     ffl_num,
+                "license_type":   typ,
+                "expiration_date": xpr,
+                "license_name":   v(6),
+                "business_name":  v(7),
+                "premise_street": v(8),
+                "premise_city":   v(9),
+                "premise_state":  v(10),
+                "premise_zip":    v(11),
+                "mail_street":    v(12),
+                "mail_city":      v(13),
+                "mail_state":     v(14),
+                "mail_zip":       v(15),
+                "phone":          v(16),
+            }
+        except Exception:
+            return None
+
+    # Parse all data rows
+    rows = []
+    if is_csv or not is_txt_header:
+        # CSV format (current ATF format)
+        reader = _csv.reader(_io.StringIO(text))
+        for i, row in enumerate(reader):
+            if i == 0 and not row[0].strip().isdigit():
+                continue  # skip header
+            if row and row[0].strip().isdigit():
+                rows.append(row)
+    else:
+        # Legacy space-delimited TXT format
+        for line in lines:
+            if line and line[0].isdigit():
+                reader = _csv.reader([line], delimiter=' ', quotechar='"',
+                                     skipinitialspace=True)
+                parts = [p for p in next(reader) if p]
+                rows.append(parts)
+
+    if not rows:
+        return RedirectResponse(
+            url="/settings/ffl-directory?error=No+data+rows+found.+Check+the+file+format.",
+            status_code=302
+        )
+
+    # Import mode: "merge" (default) adds new entries and updates existing ones
+    # by FFL number, keeping entries not present in this file; "replace" clears
+    # the directory first for a clean reload.
+    mode = (form_mode or "merge").lower()
+    if mode not in ("merge", "replace"):
+        mode = "merge"
+
+    if mode == "replace":
+        db.query(FFLDirectory).delete()
+        db.flush()
+        existing = {}
+    else:
+        existing = {d.ffl_number: d for d in db.query(FFLDirectory).all()}
+
+    added = 0
+    updated = 0
+    errors = 0
+    for row in rows:
+        parsed = parse_row(row)
+        if not parsed:
+            errors += 1
+            continue
+        num = parsed["ffl_number"]
+        current = existing.get(num)
+        if current is not None:
+            for k, v in parsed.items():
+                setattr(current, k, v)
+            updated += 1
+        else:
+            new_entry = FFLDirectory(**parsed)
+            db.add(new_entry)
+            existing[num] = new_entry
+            added += 1
+        if (added + updated) % 5000 == 0:
+            db.flush()
+
+    db.commit()
+    if mode == "replace":
+        msg = f"Replaced directory: {added} FFL records imported ({errors} skipped)"
+    else:
+        msg = f"Merged directory: {added} added, {updated} updated ({errors} skipped)"
+    return RedirectResponse(
+        url=f"/settings/ffl-directory?msg={msg.replace(' ', '+')}",
+        status_code=302
+    )
+
+
+
+@app.post("/settings/backup/patch")
+async def patch_database(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Apply a plain SQL patch file directly to the database.
+
+    Unlike the full restore route, this accepts any valid SQL file and runs it
+    without wiping existing data. Useful for targeted UPDATE/INSERT patches,
+    value corrections, or one-off migrations. Runs synchronously and returns
+    the result immediately so errors are visible in the UI.
+
+    Restricted to admin users only.
+    """
+    import subprocess
+    import tempfile
+    import os
+
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+    form = await request.form()
+    confirm = form.get("confirm", "")
+    sql_file = form.get("patch_file")
+
+    if confirm != "PATCH":
+        return RedirectResponse(
+            url="/settings/backup?error=Type+PATCH+in+the+confirmation+field",
+            status_code=302
+        )
+
+    if not sql_file or not sql_file.filename:
+        return RedirectResponse(
+            url="/settings/backup?error=No+file+selected",
+            status_code=302
+        )
+
+    contents = await sql_file.read()
+    if not contents:
+        return RedirectResponse(
+            url="/settings/backup?error=Uploaded+file+is+empty",
+            status_code=302
+        )
+
+    # Write to temp file
+    suffix = ".sql"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(contents)
+        tmp_path = tmp.name
+
+    dbuser = os.getenv("DB_USER", "crvault")
+    dbname = os.getenv("DB_NAME", "crvault")
+    dbhost = os.getenv("DB_HOST", "db")
+    dbpass = os.getenv("DB_PASSWORD", "")
+
+    env = os.environ.copy()
+    env["PGPASSWORD"] = dbpass
+
+    try:
+        result = subprocess.run(
+            ["psql", "-h", dbhost, "-U", dbuser, "-d", dbname,
+             "-f", tmp_path, "-v", "ON_ERROR_STOP=1"],
+            capture_output=True,
+            env=env,
+            timeout=120,
+        )
+        stdout = result.stdout.decode(errors="replace")
+        stderr = result.stderr.decode(errors="replace")
+
+        if result.returncode == 0:
+            # Count UPDATE/INSERT lines from psql output
+            updates = stdout.count("UPDATE") + stdout.count("INSERT")
+            write_audit(db, username=user.username, action="patch", entity_type="backup",
+                        detail=f"Applied SQL patch '{sql_file.filename}' ({updates} statements)",
+                        request=request)
+            db.commit()
+            return RedirectResponse(
+                url=f"/settings/backup?msg=Patch+applied+successfully.+{updates}+statements+executed.",
+                status_code=302
+            )
+        else:
+            # Return first error line for display
+            err_line = next(
+                (l for l in stderr.split("\n") if "ERROR" in l),
+                stderr[:200]
+            )
+            import urllib.parse
+            err_enc = urllib.parse.quote(err_line[:200])
+            return RedirectResponse(
+                url=f"/settings/backup?error={err_enc}",
+                status_code=302
+            )
+    except subprocess.TimeoutExpired:
+        return RedirectResponse(
+            url="/settings/backup?error=Patch+timed+out+after+120+seconds",
+            status_code=302
+        )
+    except Exception as e:
+        return RedirectResponse(
+            url=f"/settings/backup?error=Patch+failed:+{str(e)[:100]}",
+            status_code=302
+        )
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except Exception:
+            pass
+
+
+@app.get("/settings/ffl-directory")
+def ffl_directory_page(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    msg: str = "",
+    error: str = "",
+):
+    """Render the FFL Directory import/status page (admin only)."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+    count = db.query(FFLDirectory).count()
+    # Get most recently imported record's timestamp
+    latest = db.query(FFLDirectory).order_by(FFLDirectory.imported_at.desc()).first()
+    return templates.TemplateResponse("settings_ffl_directory.html", {
+        "request": request, "user": user,
+        "msg": msg, "error": error,
+        "count": count,
+        "imported_at": latest.imported_at if latest else None,
+    })
+
+
+def decode_ffl_expiration(code: str) -> str:
+    """Decode ATF LIC_XPRDTE code (e.g. '3M') to a YYYY-MM-DD date string.
+
+    The first character is the last digit of the expiration year.
+    The second character is the month: A=Jan, B=Feb, C=Mar, D=Apr, E=May,
+    F=Jun, G=Jul, H=Aug, J=Sep, K=Oct, L=Nov, M=Dec (I is skipped).
+    FFL licenses are valid for 3 years, so we pick the nearest future year
+    ending in that digit.
+    """
+    if not code or len(code) < 2:
+        return None
+    month_map = {
+        'A': 1, 'B': 2, 'C': 3, 'D': 4, 'E': 5, 'F': 6,
+        'G': 7, 'H': 8, 'J': 9, 'K': 10, 'L': 11, 'M': 12,
+    }
+    try:
+        year_digit = int(code[0])
+        month = month_map.get(code[1].upper())
+        if month is None:
+            return None
+        # Find the nearest year (past or future within 3 years) ending in year_digit
+        from datetime import date
+        current_year = date.today().year
+        # Try current decade first, then next
+        for decade_start in [current_year - current_year % 10,
+                              current_year - current_year % 10 + 10]:
+            candidate = decade_start + year_digit
+            # FFL is valid 3 years; pick year that's within ~3 years of now
+            if abs(candidate - current_year) <= 4:
+                return f"{candidate:04d}-{month:02d}-01"
+        # Fallback: just use current decade
+        year = current_year - (current_year % 10) + year_digit
+        return f"{year:04d}-{month:02d}-01"
+    except Exception:
+        return None
+
+
+@app.get("/api/ffl-lookup")
+def ffl_lookup(
+    ffl_number: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Look up an FFL number in the local directory and return matching record as JSON.
+
+    Normalizes the input by stripping spaces/dashes to match against the
+    stored format. Returns the best match or 404 if not found.
+    """
+    # Normalize: strip non-alphanumeric and rebuild with dashes
+    import re as _re
+    raw = _re.sub(r'[^0-9A-Za-z]', '', ffl_number)
+    # ATF FFL number parts: 1-2-3-2-2-5 digits
+    if len(raw) == 15:
+        num = f"{raw[0]}-{raw[1:3]}-{raw[3:6]}-{raw[6:8]}-{raw[8:10]}-{raw[10:15]}"
+    else:
+        num = ffl_number.strip()
+
+    entry = db.query(FFLDirectory).filter(FFLDirectory.ffl_number == num).first()
+    if not entry:
+        # Try partial match on last 5 digits (sequence number)
+        seq = raw[-5:] if len(raw) >= 5 else raw
+        entry = db.query(FFLDirectory).filter(
+            FFLDirectory.ffl_number.like(f"%-{seq}")
+        ).first()
+
+    if not entry:
+        raise HTTPException(status_code=404, detail="FFL not found in local directory")
+
+    return {
+        "ffl_number":      entry.ffl_number,
+        "license_name":    entry.license_name,
+        "business_name":   entry.business_name,
+        "premise_street":  entry.premise_street,
+        "premise_city":    entry.premise_city,
+        "premise_state":   entry.premise_state,
+        "premise_zip":     entry.premise_zip,
+        "phone":           entry.phone,
+        "license_type":    entry.license_type,
+        "expiration_date": decode_ffl_expiration(entry.expiration_date),
+    }
+
+
+# ── Settings ──────────────────────────────────────────────────────────────────
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Render the Settings landing page."""
+    return templates.TemplateResponse("settings.html", {
+        "request": request, "user": user
+    })
+
+
+@app.get("/settings/profile", response_class=HTMLResponse)
+def settings_profile_page(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    saved: str = ""
+):
+    """Render the user profile/settings page."""
+    return templates.TemplateResponse("settings_profile.html", {
+        "request": request, "user": user, "saved": saved
+    })
+
+
+@app.post("/settings/profile")
+async def settings_profile_update(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Handle profile form submission. Updates name, address, FFL number, and optionally password."""
+    form = await request.form()
+    def f(k): return form.get(k, "") or None
+
+    # Capture prior license identity to detect a renewal
+    old_number = user.ffl_number
+    old_expiration = user.license_expiration
+
+    user.full_name = form.get("full_name", user.full_name)
+    user.ffl_number = f("ffl_number")
+    exp_raw = form.get("license_expiration", "")
+    try:
+        user.license_expiration = date.fromisoformat(exp_raw) if exp_raw else None
+    except ValueError:
+        user.license_expiration = old_expiration
+    user.address_line1 = f("address_line1")
+    user.address_line2 = f("address_line2")
+    user.city = f("city")
+    user.state = f("state")
+    user.zip_code = f("zip_code")
+    user.phone = f("phone")
+
+    new_pw = form.get("new_password", "")
+    if new_pw:
+        if len(new_pw) < 10:
+            return templates.TemplateResponse("settings_profile.html", {
+                "request": request, "user": user, "error": "Password must be at least 10 characters"
+            })
+        confirm = form.get("confirm_password", "")
+        if new_pw != confirm:
+            return templates.TemplateResponse("settings_profile.html", {
+                "request": request, "user": user, "error": "Passwords do not match"
+            })
+        user.hashed_password = hash_password(new_pw)
+
+    # Record prior license values if the number or expiration changed.
+    # A first-time entry (no previous number or expiration) is not a renewal.
+    license_changed = (user.ffl_number != old_number or
+                       user.license_expiration != old_expiration)
+    if license_changed and (old_number or old_expiration):
+        db.add(UserLicenseHistory(
+            user_id=user.id,
+            old_ffl_number=old_number,
+            old_expiration_date=old_expiration,
+        ))
+
+    # Audit the save. Password changes are noted without any password data.
+    parts = []
+    if user.ffl_number != old_number:
+        parts.append(f"license {old_number or '(none)'} -> {user.ffl_number or '(none)'}")
+    if user.license_expiration != old_expiration:
+        parts.append(f"expiration {old_expiration or '(none)'} -> {user.license_expiration or '(none)'}")
+    if new_pw:
+        parts.append("password changed")
+    detail = "Updated profile" + (": " + "; ".join(parts) if parts else "")
+    write_audit(db, username=user.username, action="update", entity_type="profile",
+                entity_id=user.id, detail=detail, request=request)
+
+    db.commit()
+    return RedirectResponse(url="/settings/profile?saved=1", status_code=302)
+
+
+# ── User Management ───────────────────────────────────────────────────────────
+
+@app.get("/settings/audit", response_class=HTMLResponse)
+def settings_audit_page(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    action: str = "",
+    limit: str = "500",
+    date_from: str = "",
+    date_to: str = "",
+):
+    """Render the Audit Log page (admin only).
+
+    Shows audit entries newest first, with optional filters by action type,
+    a date range (inclusive), and a configurable row limit (100 / 500 / 1000
+    / all).
+    """
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+    q = db.query(AuditLog)
+    if action:
+        q = q.filter(AuditLog.action == action)
+
+    # Date-range filter (inclusive). date_to is extended to end-of-day so the
+    # whole selected day is included rather than stopping at midnight.
+    from datetime import datetime as _dt, timedelta as _td
+    if date_from:
+        try:
+            q = q.filter(AuditLog.timestamp >= _dt.strptime(date_from, "%Y-%m-%d"))
+        except ValueError:
+            pass
+    if date_to:
+        try:
+            end = _dt.strptime(date_to, "%Y-%m-%d") + _td(days=1)
+            q = q.filter(AuditLog.timestamp < end)
+        except ValueError:
+            pass
+
+    q = q.order_by(AuditLog.timestamp.desc())
+
+    # Row limit. "all" removes the cap; anything else is clamped to a sane int.
+    allowed_limits = {"100": 100, "500": 500, "1000": 1000, "all": None}
+    if limit not in allowed_limits:
+        limit = "500"
+    row_cap = allowed_limits[limit]
+    if row_cap is not None:
+        q = q.limit(row_cap)
+    entries = q.all()
+
+    # Distinct actions for the filter dropdown
+    actions = [r[0] for r in db.query(AuditLog.action).distinct().all() if r[0]]
+    return templates.TemplateResponse("settings_audit.html", {
+        "request": request, "user": user,
+        "entries": entries, "actions": sorted(actions),
+        "current_action": action,
+        "current_limit": limit,
+        "date_from": date_from, "date_to": date_to,
+    })
+
+
+@app.get("/settings/users", response_class=HTMLResponse)
+def settings_users_page(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    saved: str = "",
+    error: str = "",
+):
+    """Render the User Management page (admin only)."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    users = db.query(User).order_by(User.created_at).all()
+    return templates.TemplateResponse("settings_users.html", {
+        "request": request, "user": user, "users": users,
+        "saved": saved, "error": error
+    })
+
+
+@app.post("/settings/users/new")
+async def settings_users_create(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Handle new user creation form. Validates username uniqueness and password strength."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+    form = await request.form()
+    username = (form.get("username") or "").strip()[:50]
+    password = form.get("password") or ""
+    role = form.get("role") or "read"
+    if role not in ("read", "write", "admin"):
+        role = "read"
+
+    if not username or not password:
+        users = db.query(User).order_by(User.created_at).all()
+        return templates.TemplateResponse("settings_users.html", {
+            "request": request, "user": user, "users": users,
+            "error": "Username and password are required."
+        })
+    if len(password) < 10:
+        users = db.query(User).order_by(User.created_at).all()
+        return templates.TemplateResponse("settings_users.html", {
+            "request": request, "user": user, "users": users,
+            "error": "Password must be at least 10 characters."
+        })
+    if db.query(User).filter(User.username == username).first():
+        users = db.query(User).order_by(User.created_at).all()
+        return templates.TemplateResponse("settings_users.html", {
+            "request": request, "user": user, "users": users,
+            "error": f"Username '{username}' already exists."
+        })
+
+    new_user = User(
+        username=username,
+        hashed_password=hash_password(password),
+        role=role,
+    )
+    db.add(new_user)
+    db.commit()
+    write_audit(db, username=user.username, action="create", entity_type="user",
+                entity_id=new_user.id, detail=f"Created user '{username}' with role {role}",
+                request=request)
+    db.commit()
+    return RedirectResponse(url="/settings/users?saved=1", status_code=302)
+
+
+@app.post("/settings/users/{user_id}/role")
+async def settings_users_change_role(
+    request: Request,
+    user_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Change another user's role. Admins cannot change their own role."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404)
+    if target.id == user.id:
+        return RedirectResponse(url="/settings/users?error=Cannot+change+your+own+role", status_code=302)
+    form = await request.form()
+    new_role = form.get("role") or "read"
+    if new_role not in ("read", "write", "admin"):
+        new_role = "read"
+    target.role = new_role
+    write_audit(db, username=user.username, action="update", entity_type="user",
+                entity_id=target.id, detail=f"Changed role of '{target.username}' to {new_role}",
+                request=request)
+    db.commit()
+    return RedirectResponse(url="/settings/users?saved=1", status_code=302)
+
+
+@app.post("/settings/users/{user_id}/reset-password")
+async def settings_users_reset_password(
+    request: Request,
+    user_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Reset another user's password. Admins cannot reset their own password this way
+    (they should use Settings → Profile instead)."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404)
+    if target.id == user.id:
+        return RedirectResponse(
+            url="/settings/users?error=Use+Settings+%E2%86%92+Profile+to+change+your+own+password",
+            status_code=302
+        )
+    form = await request.form()
+    new_pw = form.get("new_password", "")
+    confirm = form.get("confirm_password", "")
+    if not new_pw:
+        return RedirectResponse(
+            url="/settings/users?error=Password+cannot+be+empty",
+            status_code=302
+        )
+    if len(new_pw) < 10:
+        return RedirectResponse(
+            url="/settings/users?error=Password+must+be+at+least+10+characters",
+            status_code=302
+        )
+    if new_pw != confirm:
+        return RedirectResponse(
+            url="/settings/users?error=Passwords+do+not+match",
+            status_code=302
+        )
+    target.hashed_password = hash_password(new_pw)
+    write_audit(db, username=user.username, action="update", entity_type="user",
+                entity_id=target.id, detail=f"Reset password for '{target.username}'",
+                request=request)
+    db.commit()
+    return RedirectResponse(
+        url=f"/settings/users?saved=1",
+        status_code=302
+    )
+
+
+@app.post("/settings/users/{user_id}/delete")
+async def settings_users_delete(
+    request: Request,
+    user_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Delete a user account. Admins cannot delete their own account."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404)
+    if target.id == user.id:
+        return RedirectResponse(url="/settings/users?error=Cannot+delete+your+own+account", status_code=302)
+    _uname = target.username
+    db.delete(target)
+    write_audit(db, username=user.username, action="delete", entity_type="user",
+                entity_id=user_id, detail=f"Deleted user '{_uname}'", request=request)
+    db.commit()
+    return RedirectResponse(url="/settings/users?saved=1", status_code=302)

@@ -1,0 +1,47 @@
+# Environment variables — contains passwords, never commit this
+.env
+.env.*
+!.env.example
+
+# SSL certificates — contain private keys
+ssl/*
+!ssl/README.txt
+
+# Inventory data — real serials, values, and personal details.
+# One-off data-correction scripts and database dumps must never be committed.
+crvault_values_*.sql
+crvault_migration.sql
+crvault_add_and_renumber.sql
+crvault_db_*.sql
+*.dump
+
+# Backups and release packages (database dumps, full backups with photos)
+*.zip
+
+# Spreadsheets and CSV exports (ATF FFL directory, collection lists, imports)
+*.csv
+*.ods
+*.xls
+*.xlsx
+
+# Legacy inventory databases
+*.sqlite
+*.sqlite3
+*.db
+
+# Uploaded files (photos and documents live in the Docker volume)
+app/static/uploads/*
+!app/static/uploads/.gitkeep
+
+# Docker build artifacts
+__pycache__/
+*.pyc
+*.pyo
+
+# macOS
+.DS_Store
+
+# Editor files
+.vscode/
+.idea/
+*.swp

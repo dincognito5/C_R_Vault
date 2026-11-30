@@ -1,0 +1,971 @@
+{% extends "base.html" %}
+{% set is_edit = firearm is not none %}
+{% block title %}{% if is_edit %}Edit {{ firearm.manufacturer }} {{ firearm.model }}{% else %}Add Firearm{% endif %}{% endblock %}
+{% block page_title %}{% if is_edit %}Edit Firearm{% else %}Add Firearm{% endif %}{% endblock %}
+{% block topbar_actions %}
+    {% if is_edit %}<a href="/firearms/{{ firearm.id }}" class="btn btn-secondary">&#8592; Cancel</a>
+    {% else %}<a href="/firearms" class="btn btn-secondary">&#8592; Back</a>{% endif %}
+{% endblock %}
+
+{% block content %}
+<form method="post" action="{% if is_edit %}/firearms/{{ firearm.id }}/edit{% else %}/firearms/new{% endif %}">
+
+    <div class="form-section">
+        <div class="form-section-title">ATF Required Fields (A&amp;D Record)</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Item Number *</label>
+                <input type="text" name="item_number" required placeholder="e.g. 0001"
+                       value="{{ firearm.item_number if is_edit else next_item_number }}">
+            </div>
+            <div class="form-group">
+                <label>Manufacturer *</label>
+                <input type="text" name="manufacturer" required placeholder="e.g. Colt, Winchester, Mauser"
+                       value="{{ firearm.manufacturer if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Importer (if applicable)</label>
+                <input type="text" name="importer" placeholder="Leave blank if domestic"
+                       value="{{ firearm.importer or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Model *</label>
+                <input type="text" name="model" required placeholder="e.g. 1911, Model 70, K98k"
+                       value="{{ firearm.model if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Serial Number *</label>
+                <input type="text" name="serial_number" required placeholder="Exact serial as stamped"
+                       value="{{ firearm.serial_number if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Firearm Type *</label>
+                <select name="firearm_type" required>
+                    {% for t in firearm_types %}
+                    <option value="{{ t }}" {% if is_edit and firearm.firearm_type.value == t %}selected{% endif %}>{{ t }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Caliber / Gauge *</label>
+                <input type="text" id="cal-search" placeholder="Type to search calibers..." autocomplete="off"
+                       value="{{ firearm.caliber_gauge if is_edit else '' }}">
+                <select id="cal-select" name="caliber_gauge" required data-required style="margin-top:4px; display:none;"></select>
+                <input type="text" id="cal-other" placeholder="Enter caliber / gauge..." style="margin-top:4px; display:none;">
+                <span style="font-size:11px;color:var(--muted);margin-top:2px;display:block;">Type to filter - choose "Other" to enter custom</span>
+            </div>
+            <div class="form-group">
+                <label>Date Acquired *</label>
+                <input type="date" name="date_acquired" required
+                       value="{{ firearm.date_acquired.isoformat() if (is_edit and firearm.date_acquired) else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Acquisition Type</label>
+                <select name="acquisition_type">
+                    {% for t in acquisition_types %}
+                    <option value="{{ t }}" {% if is_edit and firearm.acquisition_type and firearm.acquisition_type.value == t %}selected{% endif %}>{{ t }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div class="form-section-title">Acquisition Source</div>
+        <div class="form-grid">
+            <div class="form-group full">
+                <label>Source Type</label>
+                <div style="display:flex;gap:20px;flex-wrap:wrap;margin-top:6px;">
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--text);">
+                        <input type="radio" name="acq_source_type" value="ffl" id="acq-r-ffl"
+                               onchange="setAcqSource('ffl')"
+                               style="width:15px;height:15px;accent-color:var(--accent);">
+                        FFL / Dealer
+                    </label>
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--text);">
+                        <input type="radio" name="acq_source_type" value="individual" id="acq-r-individual"
+                               onchange="setAcqSource('individual')"
+                               style="width:15px;height:15px;accent-color:var(--accent);">
+                        Individual
+                    </label>
+                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--text);">
+                        <input type="radio" name="acq_source_type" value="other" id="acq-r-other"
+                               onchange="setAcqSource('other')"
+                               style="width:15px;height:15px;accent-color:var(--accent);">
+                        Other
+                    </label>
+                </div>
+            </div>
+            <div id="acq-ffl" class="form-group" style="display:none;">
+                <label>FFL / Dealer</label>
+                <select name="acquired_from_ffl_id">
+                    <option value="">-- Select FFL --</option>
+                    {% for ffl in ffls %}
+                    <option value="{{ ffl.id }}" {% if is_edit and firearm.acquired_from_ffl_id == ffl.id %}selected{% endif %}>
+                        {{ ffl.business_name }} ({{ ffl.ffl_number }})
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div id="acq-individual" class="form-group" style="display:none;">
+                <label>Individual</label>
+                <select name="acquired_from_individual_id">
+                    <option value="">-- Select Individual --</option>
+                    {% for ind in individuals %}
+                    <option value="{{ ind.id }}" {% if is_edit and firearm.acquired_from_individual_id == ind.id %}selected{% endif %}>
+                        {{ ind.last_name }}, {{ ind.first_name }}
+                    </option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div id="acq-other" class="form-group" style="display:none;">
+                <label>Name</label>
+                <input type="text" name="acquired_from_name" placeholder="Full name of source"
+                       value="{{ firearm.acquired_from_name or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Acquisition Price ($)</label>
+                <input type="number" step="0.01" name="acquisition_price" placeholder="0.00"
+                       value="{{ firearm.acquisition_price or '' if is_edit else '' }}">
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;padding-bottom:6px;border-bottom:1px solid var(--border);">
+            <input type="checkbox" id="disp-toggle" value="1" onchange="toggleDisp(this.checked)"
+                   {% if is_edit and firearm.date_disposed %}checked{% endif %}
+                   style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer;">
+            <span class="form-section-title" style="margin:0;padding:0;border:none;cursor:pointer;"
+                  onclick="document.getElementById('disp-toggle').click()">
+                Disposition (item has left collection)
+            </span>
+        </div>
+        <div id="disp-panel" style="display:{% if is_edit and firearm.date_disposed %}block{% else %}none{% endif %};">
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>Date Disposed</label>
+                    <input type="date" name="date_disposed"
+                           value="{{ firearm.date_disposed.isoformat() if (is_edit and firearm.date_disposed) else '' }}">
+                </div>
+                <div class="form-group">
+                    <label>Disposition Type</label>
+                    <select name="disposition_type">
+                        <option value="">-- Select --</option>
+                        {% for t in disposition_types %}
+                        <option value="{{ t }}" {% if is_edit and firearm.disposition_type and firearm.disposition_type.value == t %}selected{% endif %}>{{ t }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Sale / Transfer Price ($)</label>
+                    <input type="number" step="0.01" name="disposition_price" placeholder="0.00"
+                           value="{{ firearm.disposition_price or '' if is_edit else '' }}">
+                </div>
+                <div class="form-group full">
+                    <label>Disposed To - Source Type</label>
+                    <div style="display:flex;gap:20px;flex-wrap:wrap;margin-top:6px;">
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--text);">
+                            <input type="radio" name="disp_source_type" value="ffl" id="disp-r-ffl"
+                                   onchange="setDispSource('ffl')"
+                                   style="width:15px;height:15px;accent-color:var(--accent);">
+                            FFL / Dealer
+                        </label>
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--text);">
+                            <input type="radio" name="disp_source_type" value="individual" id="disp-r-individual"
+                                   onchange="setDispSource('individual')"
+                                   style="width:15px;height:15px;accent-color:var(--accent);">
+                            Individual
+                        </label>
+                        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;font-weight:500;text-transform:none;letter-spacing:0;color:var(--text);">
+                            <input type="radio" name="disp_source_type" value="other" id="disp-r-other"
+                                   onchange="setDispSource('other')"
+                                   style="width:15px;height:15px;accent-color:var(--accent);">
+                            Other
+                        </label>
+                    </div>
+                </div>
+                <div id="disp-ffl" class="form-group" style="display:none;">
+                    <label>FFL / Dealer</label>
+                    <select name="disposed_to_ffl_id">
+                        <option value="">-- Select FFL --</option>
+                        {% for ffl in ffls %}
+                        <option value="{{ ffl.id }}" {% if is_edit and firearm.disposed_to_ffl_id == ffl.id %}selected{% endif %}>
+                            {{ ffl.business_name }} ({{ ffl.ffl_number }})
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div id="disp-individual" class="form-group" style="display:none;">
+                    <label>Individual</label>
+                    <select name="disposed_to_individual_id">
+                        <option value="">-- Select Individual --</option>
+                        {% for ind in individuals %}
+                        <option value="{{ ind.id }}" {% if is_edit and firearm.disposed_to_individual_id == ind.id %}selected{% endif %}>
+                            {{ ind.last_name }}, {{ ind.first_name }}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div id="disp-other" class="form-group" style="display:none;">
+                    <label>Name</label>
+                    <input type="text" name="disposed_to_name" placeholder="Full name"
+                           value="{{ firearm.disposed_to_name or '' if is_edit else '' }}">
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div class="form-section-title">Classification</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Flags</label>
+                <div class="checkbox-row" style="margin-bottom:10px;">
+                    <input type="checkbox" id="cr-check" name="is_curio_relic" value="1"
+                           onchange="toggleSection('cr-fields', this.checked)"
+                           {% if is_edit and firearm.is_curio_relic %}checked{% endif %}
+                           style="width:16px;height:16px;accent-color:var(--accent);">
+                    <span>Curio &amp; Relic (C&amp;R)</span>
+                </div>
+                <div class="checkbox-row">
+                    <input type="checkbox" id="nfa-check" name="is_nfa" value="1"
+                           onchange="toggleSection('nfa-fields', this.checked)"
+                           {% if is_edit and firearm.is_nfa %}checked{% endif %}
+                           style="width:16px;height:16px;accent-color:var(--accent);">
+                    <span>NFA Item</span>
+                </div>
+            </div>
+            <div id="cr-fields" class="form-group"
+                 style="display:{% if is_edit and firearm.is_curio_relic %}flex{% else %}none{% endif %}; flex-direction:column; gap:5px;">
+                <label>C&amp;R Eligibility Note</label>
+                <textarea name="cr_eligibility_note" placeholder="Why this firearm qualifies as C&amp;R...">{{ firearm.cr_eligibility_note or '' if is_edit else '' }}</textarea>
+            </div>
+        </div>
+        <div id="nfa-fields" style="display:{% if is_edit and firearm.is_nfa %}block{% else %}none{% endif %}; margin-top:16px;">
+            <div class="form-grid">
+                <div class="form-group">
+                    <label>NFA Transfer Type</label>
+                    <select name="nfa_transfer_type">
+                        <option value="">-- N/A --</option>
+                        {% for t in ['Form 1','Form 4','Form 3','Form 5','ATF eForm 1','ATF eForm 4'] %}
+                        <option value="{{ t }}" {% if is_edit and firearm.nfa_transfer_type == t %}selected{% endif %}>{{ t }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Tax Stamp Date</label>
+                    <input type="date" name="tax_stamp_date"
+                           value="{{ firearm.tax_stamp_date.isoformat() if (is_edit and firearm.tax_stamp_date) else '' }}">
+                </div>
+                <div class="form-group">
+                    <label>Tax Stamp Amount ($)</label>
+                    <input type="number" step="0.01" name="tax_stamp_amount" placeholder="200.00"
+                           value="{{ firearm.tax_stamp_amount or '' if is_edit else '' }}">
+                </div>
+                <div class="form-group">
+                    <label>Trust / Entity Name</label>
+                    <input type="text" name="trust_name" placeholder="If held in NFA trust"
+                           value="{{ firearm.trust_name or '' if is_edit else '' }}">
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div class="form-section-title">Physical Details</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Country of Manufacture</label>
+                <input type="text" id="country-search" placeholder="Type to search..." autocomplete="off"
+                       value="{{ firearm.country_of_manufacture or '' if is_edit else '' }}">
+                <select id="country-select" name="country_of_manufacture" style="margin-top:4px; display:none;"></select>
+                <input type="text" id="country-other" placeholder="Enter country name..." style="margin-top:4px; display:none;">
+            </div>
+            <div class="form-group">
+                <label>Year of Manufacture</label>
+                <input type="text" name="year_of_manufacture" placeholder="e.g. 1943, c.1898-1910"
+                       value="{{ firearm.year_of_manufacture or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Barrel Length (inches)</label>
+                <input type="text" name="barrel_length" placeholder="e.g. 24"
+                       value="{{ firearm.barrel_length or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Overall Length (inches)</label>
+                <input type="text" name="overall_length" placeholder="e.g. 44"
+                       value="{{ firearm.overall_length or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Capacity</label>
+                <input type="number" name="capacity" placeholder="Magazine / cylinder capacity"
+                       value="{{ firearm.capacity or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Action</label>
+                <input type="text" id="action-search" placeholder="Type to search..." autocomplete="off"
+                       value="{{ firearm.action or '' if is_edit else '' }}">
+                <select id="action-select" name="action" style="margin-top:4px; display:none;"></select>
+                <input type="text" id="action-other" placeholder="Describe action..." style="margin-top:4px; display:none;">
+            </div>
+            <div class="form-group">
+                <label>Finish</label>
+                <input type="text" id="finish-search" placeholder="Type to search..." autocomplete="off"
+                       value="{{ firearm.finish or '' if is_edit else '' }}">
+                <select id="finish-select" name="finish" style="margin-top:4px; display:none;"></select>
+                <input type="text" id="finish-other" placeholder="Describe finish..." style="margin-top:4px; display:none;">
+            </div>
+            <div class="form-group">
+                <label>Stock / Grip</label>
+                <input type="text" id="stock-search" placeholder="Type to search..." autocomplete="off"
+                       value="{{ firearm.stock_grip or '' if is_edit else '' }}">
+                <select id="stock-select" name="stock_grip" style="margin-top:4px; display:none;"></select>
+                <input type="text" id="stock-other" placeholder="Describe stock / grip..." style="margin-top:4px; display:none;">
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div class="form-section-title">Condition &amp; Value</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Condition</label>
+                <select name="condition">
+                    <option value="">-- Not Set --</option>
+                    {% for c in ['New in Box (NIB)','Excellent','Very Good','Good','Fair','Poor'] %}
+                    <option value="{{ c }}" {% if is_edit and firearm.condition == c %}selected{% endif %}>{{ c }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Condition Notes</label>
+                <textarea name="condition_notes" placeholder="Describe wear, matching numbers, import marks, etc.">{{ firearm.condition_notes or '' if is_edit else '' }}</textarea>
+            </div>
+            <div class="form-group">
+                <label>Current Value ($)</label>
+                <input type="number" step="0.01" name="current_value" placeholder="Current market estimate"
+                       value="{{ firearm.current_value or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Last Valued Date</label>
+                <input type="date" name="last_valued_date"
+                       value="{{ firearm.last_valued_date.isoformat() if (is_edit and firearm.last_valued_date) else '' }}">
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div class="form-section-title">Additional Information</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Storage Location</label>
+                <input type="text" name="location" placeholder="e.g. Gun safe #1, Cabinet, Vault"
+                       value="{{ firearm.location or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Listing / Reference URL</label>
+                <input type="url" name="listing_url" placeholder="e.g. https://www.gunbroker.com/item/..."
+                       value="{{ firearm.listing_url or '' if is_edit else '' }}">
+            </div>
+            <div class="form-group full">
+                <label>Notes</label>
+                <textarea name="notes" rows="4" placeholder="Provenance, accessories included, matching numbers, etc.">{{ firearm.notes or '' if is_edit else '' }}</textarea>
+            </div>
+        </div>
+    </div>
+
+    <div style="display:flex;gap:12px;padding-top:8px;">
+        <button type="submit" class="btn btn-primary" style="min-width:160px;">
+            {% if is_edit %}Save Changes{% else %}Add Firearm{% endif %}
+        </button>
+        {% if is_edit %}<a href="/firearms/{{ firearm.id }}" class="btn btn-secondary">Cancel</a>
+        {% else %}<a href="/firearms" class="btn btn-secondary">Cancel</a>{% endif %}
+    </div>
+</form>
+
+<script>
+function makeSearchable(searchId, selectId, otherId, items, savedVal) {
+    var s = document.getElementById(searchId);
+    var d = document.getElementById(selectId);
+    var o = document.getElementById(otherId);
+    var fieldName = d.getAttribute('name');
+
+    function populate(filter) {
+        var f = filter.toLowerCase();
+        var hits = items.filter(function(c) { return c.toLowerCase().indexOf(f) !== -1; });
+        d.innerHTML = '<option value="">-- Select --</option>';
+        hits.forEach(function(c) {
+            var opt = document.createElement('option');
+            opt.value = c === 'Other' ? '' : c;
+            opt.textContent = c;
+            d.appendChild(opt);
+        });
+        d.style.display = hits.length ? 'block' : 'none';
+    }
+
+    function showOther(yes) {
+        if (yes) {
+            o.style.display = 'block';
+            o.setAttribute('name', fieldName);
+            o.setAttribute('required', '');
+            d.removeAttribute('name');
+            d.removeAttribute('required');
+            d.style.display = 'none';
+        } else {
+            o.style.display = 'none';
+            o.removeAttribute('name');
+            o.removeAttribute('required');
+            d.setAttribute('name', fieldName);
+            if (d.hasAttribute('data-required')) d.setAttribute('required', '');
+        }
+    }
+
+    populate('');
+    d.style.display = 'block';
+
+    if (savedVal && savedVal !== '') {
+        var inList = items.some(function(c) { return c === savedVal && c !== 'Other'; });
+        if (inList) {
+            // Exact match in the list - select it
+            s.value = savedVal;
+            populate(savedVal);
+            d.value = savedVal;
+        } else {
+            // Not in list - switch to Other free-text input with the saved value
+            s.value = '';
+            populate('');
+            d.value = '';
+            o.value = savedVal;
+            showOther(true);
+        }
+    }
+
+    s.addEventListener('input', function() {
+        populate(this.value);
+        d.value = '';
+        showOther(false);
+    });
+    d.addEventListener('change', function() {
+        var chosen = this.options[this.selectedIndex];
+        var isOther = chosen && chosen.textContent === 'Other';
+        showOther(isOther);
+        if (isOther) {
+            o.focus();
+        } else if (chosen && chosen.value) {
+            // Reflect the selected value back in the search box
+            s.value = chosen.textContent;
+        }
+    });
+
+    // Add a clear button after the search input
+    var clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.textContent = 'x';
+    clearBtn.title = 'Clear - show all options';
+    clearBtn.style.cssText = [
+        'width:18px', 'height:18px', 'padding:0', 'line-height:16px',
+        'font-size:10px', 'font-weight:bold', 'text-align:center',
+        'background:var(--danger)', 'color:#fff',
+        'border:none', 'border-radius:50%',
+        'cursor:pointer', 'flex-shrink:0',
+        'opacity:0.75'
+    ].join(';');
+    clearBtn.addEventListener('mouseenter', function() { this.style.opacity='1'; });
+    clearBtn.addEventListener('mouseleave', function() { this.style.opacity='0.75'; });
+    clearBtn.addEventListener('click', function() {
+        s.value = '';
+        populate('');
+        d.value = '';
+        showOther(false);
+        s.focus();
+    });
+    // Wrap search input and clear button in a flex row
+    var wrapper = document.createElement('div');
+    wrapper.style.cssText = 'display:flex;align-items:center;gap:6px;';
+    s.parentNode.insertBefore(wrapper, s);
+    wrapper.appendChild(clearBtn);
+    wrapper.appendChild(s);
+}
+
+var CALIBERS = [
+    ".25 ACP",
+    ".32 ACP",
+    ".380 ACP",
+    ".45 ACP",
+    ".38 ACP (.38 Super Comp)",
+    ".50 AE",
+    ".280 Ackley Improved",
+    ".50 Action Express",
+    ".44 Automag",
+    ".22 BB Cap",
+    ".50 BMG",
+    ".416 Barrett",
+    ".50 Beowulf",
+    ".300 Blackout",
+    ".410 Bore",
+    ".410 Bore (2.5 in)",
+    ".410 Bore (3 in)",
+    ".224 Boz",
+    ".303 British",
+    ".280 British",
+    ".450 Bushmaster",
+    ".22 CB Cap",
+    ".30 Carbine",
+    ".454 Casull",
+    "408 CheyTac",
+    ".45 Colt (Long Colt)",
+    ".440 Cor-Bon",
+    "6.5 Creedmoor",
+    ".510 DTC",
+    ".22 Extra Long",
+    ".338 Federal",
+    ".327 Federal Magnum",
+    ".375 Flanged Nitro Express",
+    "6.17 Flash",
+    ".45 GAP",
+    "10 Gauge",
+    "12 Gauge",
+    "16 Gauge",
+    "20 Gauge",
+    "28 Gauge",
+    "8 Gauge",
+    "14 Gauge",
+    "24 Gauge",
+    "32 Gauge",
+    "4 Gauge",
+    "8 Gauge (2.5 in)",
+    "6.5 Grendel",
+    ".375 H&H Magnum",
+    ".300 H&H Magnum",
+    ".32 H&R Magnum",
+    ".17 HMR",
+    ".17 Hornet",
+    ".22 Hornet",
+    ".22 LR",
+    ".338 Lapua Magnum",
+    ".350 Legend",
+    ".22 Long",
+    ".458 Lott",
+    ".357 Magnum",
+    ".41 Magnum",
+    ".44 Magnum",
+    ".444 Marlin",
+    ".308 Marlin Express",
+    ".58 Minie Ball",
+    ".32 NAA",
+    ".30 Newton",
+    ".35 Newton",
+    ".450 Nitro Express",
+    ".470 Nitro Express",
+    ".500 Nitro Express",
+    ".577 Nitro Express",
+    ".600 Nitro Express",
+    ".700 Nitro Express",
+    ".360 No.2 Nitro Express",
+    ".338 Norma Magnum",
+    ".300 Norma Magnum",
+    ".308 Norma Magnum",
+    ".22 Nosler",
+    ".30 Nosler",
+    ".300 PRC",
+    "6.5 PRC",
+    ".276 Pedersen",
+    ".31 Percussion",
+    ".36 Percussion",
+    ".44 Percussion",
+    ".45 Percussion",
+    ".50 Percussion",
+    ".54 Percussion",
+    ".50 RF",
+    ".44 RF American",
+    ".32 RF Extra Short",
+    ".44 RF Henry",
+    ".32 RF Long",
+    ".38 RF Long",
+    ".41 RF Long",
+    ".32 RF Short",
+    ".38 RF Short",
+    ".41 RF Short",
+    ".46 RF Short",
+    ".25 RF Stevens",
+    ".300 RSAUM",
+    ".300 RUM",
+    ".338 RUM",
+    ".375 RUM",
+    ".416 Rem Mag",
+    ".17 Remington",
+    ".25 Remington",
+    ".260 Remington",
+    ".30 Remington",
+    ".32 Remington",
+    ".35 Remington",
+    ".280 Remington",
+    ".223 Remington / 5.56x45mm NATO",
+    ".416 Remington Magnum",
+    ".350 Remington Magnum",
+    ".416 Rigby",
+    ".257 Roberts",
+    ".204 Ruger",
+    ".375 Ruger",
+    ".480 Ruger",
+    ".38 S&W",
+    ".40 S&W",
+    ".32 S&W Long",
+    ".460 S&W Magnum",
+    ".500 S&W Magnum",
+    ".44 S&W Russian",
+    ".357 SIG",
+    ".458 SOCOM",
+    "6.8 SPC",
+    ".300 Savage",
+    ".303 Savage",
+    ".45 Schofield",
+    ".22 Short",
+    ".577 Snider",
+    ".38 Special",
+    ".44 Special",
+    ".338 Spectre",
+    ".25 Stevens RF",
+    ".38 Super",
+    ".220 Swift",
+    ".41 Swiss RF",
+    ".22 TCM",
+    ".356 TSW",
+    ".224 Valkyrie",
+    ".22 WMR",
+    ".22 WRF (Winchester Rim Fire)",
+    ".270 WSM",
+    ".300 WSM",
+    ".243 WSSM",
+    ".25 WSSM",
+    ".300 Weatherby Magnum",
+    ".340 Weatherby Magnum",
+    ".378 Weatherby Magnum",
+    ".416 Weatherby Magnum",
+    ".460 Weatherby Magnum",
+    ".375 Weatherby Magnum",
+    ".257 Weatherby Magnum",
+    "6.5 Weatherby RPM",
+    "6.8 Western",
+    ".35 Whelen",
+    ".475 Wildey Magnum",
+    ".22 Win Auto",
+    ".243 Winchester",
+    ".270 Winchester",
+    ".307 Winchester",
+    ".33 Winchester",
+    ".35 Winchester",
+    ".356 Winchester",
+    ".358 Winchester",
+    ".405 Winchester",
+    ".284 Winchester",
+    ".348 Winchester",
+    ".300 Winchester Magnum",
+    ".338 Winchester Magnum",
+    ".458 Winchester Magnum",
+    ".45 Winchester Magnum",
+    ".264 Winchester Magnum",
+    ".32 Winchester Self-Loading",
+    ".351 Winchester Self-Loading",
+    ".401 Winchester Self-Loading",
+    ".32 Winchester Special",
+    ".30-03 Springfield",
+    ".25-06 Remington",
+    ".30-06 Springfield",
+    ".30-06 Springfield (M1 Ball)",
+    ".25-20 Winchester",
+    ".32-20 Winchester",
+    ".22-250 Ackley Improved",
+    ".22-250 Remington",
+    ".30-30 Winchester",
+    ".25-35 Winchester",
+    ".32-40 Ballard",
+    ".30-40 Krag",
+    ".44-40 Winchester",
+    ".45-55 Government",
+    ".38-55 Winchester",
+    ".45-60 Winchester",
+    ".40-65 Winchester",
+    ".45-70 Government",
+    ".45-70 Government (Trapdoor Springfield)",
+    ".40-82 Winchester",
+    ".45-90 Winchester",
+    ".400/360 Nitro Express",
+    ".450/400 Nitro Express",
+    ".577/450 Martini-Henry",
+    "6mm ARC",
+    "10mm Auto",
+    "11mm Beaumont",
+    "11mm Beaumont-Vitali",
+    "6mm Benchrest",
+    "7mm Benchrest",
+    "7.65mm Browning (.32 ACP)",
+    "9mm Browning Long",
+    "7.35mm Carcano",
+    "6mm Creedmoor",
+    "9.4mm Dutch Revolver",
+    "9mm Flobert",
+    "11mm French Ordnance (1873)",
+    "10.6mm German Ordnance (Reichsrevolver)",
+    "9mm Glisenti",
+    "11mm Gras",
+    "10.4mm Italian Ordnance (Bodeo)",
+    "2mm Kolibri",
+    "9mm Largo (9x23mm Largo)",
+    "8mm Lebel Revolver",
+    "6mm Lee Navy",
+    "9mm Luger (9x19)",
+    "4mm M20 (Ubungsmunition)",
+    "9mm Makarov (9x18)",
+    "7mm Mauser (7x57)",
+    "9mm Mauser Export",
+    "11.75mm Montenegrin Gasser",
+    "8mm Nambu",
+    "7mm Nambu",
+    "7mm PRC",
+    "6mm Remington",
+    "7mm Remington Magnum",
+    "8mm Remington Magnum",
+    "5mm Remington RF Magnum",
+    "8mm Roth-Steyr (8x19mm)",
+    "12.7mm Russian (12.7x108mm)",
+    "6mm SAW",
+    "8mm Steyr (8x18.5mm)",
+    "9mm Steyr (9x23mm Steyr)",
+    "4.5mm Vz.82",
+    "7mm WSM",
+    "7mm-08 Remington",
+    "9x18mm Ultra",
+    "9x19mm IMI Action Express",
+    "9x21mm",
+    "7.65x21mm Parabellum (.30 Luger)",
+    "7.63x25mm Mauser (.30 Mauser)",
+    "7.62x25mm Tokarev",
+    "5.7x28mm",
+    "4.6x30mm",
+    "7.92x33mm Kurz (8mm Kurz)",
+    "10.4x38R Italian Vetterli",
+    "7.62x39mm",
+    "5.45x39mm",
+    "6.8x43mm Remington SPC",
+    "7.62x45mm Czech",
+    "5.56x45mm NATO",
+    "10.4x47R Swiss Vetterli",
+    "6.5x47mm Lapua",
+    "6x47mm Swiss",
+    "8x50R Austrian (Mannlicher M1895)",
+    "8x50R Lebel",
+    "6.5x50mm Arisaka",
+    "7.62x51mm NATO / .308 Winchester",
+    "8x52R Siamese",
+    "6.5x52mm Carcano",
+    "6.5x53R Dutch/Romanian",
+    "7.65x53mm Argentine Mauser",
+    "7.5x54 French MAS",
+    "7.5x54mm French (MAS 36)",
+    "6.5x54mm Mannlicher-Schoenauer",
+    "7.65x54mm Turkish Mauser",
+    "7.62x54mmR",
+    "6.5x55 Swedish",
+    "7.5x55 Swiss (GP11)",
+    "11.43x55R Turkish",
+    "7.5x55mm Swiss (K31)",
+    "8x56R Mannlicher",
+    "7x57R",
+    "10.67x57R Russian Berdan",
+    "8x57mm IS",
+    "7.92x57mm JS (8mm Mauser)",
+    "9.5x57mm Mannlicher-Schoenauer",
+    "9x57mm Mauser",
+    "6.5x57mm Mauser",
+    "7x57mm Mauser (7mm Mauser)",
+    "7.92x57mm Mauser (8mm Mauser)",
+    "8x58R Danish Krag",
+    "11x58R Spanish (Remington Rolling Block)",
+    "11.15x58R Werndl",
+    "7.7x58mm Arisaka",
+    "6.5x58mm Portuguese (Vergueiro)",
+    "10.75x58mmR Russian",
+    "11x60R Mauser",
+    "8x60mm Mauser",
+    "6.5x61mm Mauser",
+    "9.3x62mm",
+    "10.15x63R Serbian Mauser",
+    "8x63mm Swedish",
+    "7x64mm Brenneke",
+    "7x65R Brenneke",
+    "9.3x74R",
+    "12.7x99mm NATO (.50 BMG)",
+    "Other"
+];
+
+var ACTIONS = [
+  "Semi-Automatic","Bolt Action","Lever Action","Pump Action",
+  "Single Action Revolver","Double Action Revolver",
+  "Double Action / Single Action (DA/SA)","Double Action Only (DAO)",
+  "Single Shot - Break Action","Single Shot - Rolling Block",
+  "Single Shot - Falling Block","Single Shot - Trapdoor","Single Shot - Bolt",
+  "Double Barrel - Side by Side","Double Barrel - Over/Under",
+  "Bolt Action - Straight Pull","Lever Action - Martini","Lever Action - Peabody",
+  "Gas Operated","Recoil Operated","Blowback","Delayed Blowback",
+  "Revolver - Top Break","Revolver - Gate Loading",
+  "Full Automatic","Select Fire","Burst Fire",
+  "Flintlock","Percussion Cap","Matchlock","Wheellock","Other"
+];
+
+var FINISHES = [
+  "Blued","Hot Blued","Cold Blued","Rust Blued",
+  "Parkerized","Phosphate","Manganese Phosphate",
+  "Stainless Steel - Polished","Stainless Steel - Matte","Stainless Steel - Bead Blasted",
+  "Nickel Plated","Hard Chrome","Chrome Lined",
+  "Cerakote","Duracoat","Powder Coat","Case Hardened","Color Case Hardened",
+  "Anodized - Black","Anodized - Grey","Anodized - Flat Dark Earth","Anodized - OD Green",
+  "Nitride (Melonite / QPQ)","Tenifer","Ferritic Nitrocarburizing",
+  "Polished - White","In the White","Silver Plated","Gold Plated","Gold Inlaid","Engraved",
+  "Factory Original Military Finish","Refurbished / Arsenal Refinished",
+  "Zinc Phosphate (Bonderite)","Painted - OD","Painted - Black",
+  "Oil Finished","Browning","Other"
+];
+
+var STOCKS = [
+  "Walnut - American","Walnut - English","Walnut - Claro","Walnut - French",
+  "Walnut - Turkish","Walnut - Circassian",
+  "Birch","Beech","Maple","Cherry","Rosewood","Ebony","Mahogany",
+  "Laminate - Wood","Laminate - Colored",
+  "Original Military Stock - Walnut","Original Military Stock - Beech",
+  "Original Military Stock - Birch","Original Military Stock - Laminate",
+  "Synthetic - Black","Synthetic - OD Green","Synthetic - Flat Dark Earth",
+  "Synthetic - Grey","Synthetic - Camo",
+  "Fiberglass","Carbon Fiber","Chassis - Aluminum","Chassis - Steel",
+  "Rubber Grip Panels","Wood Grip Panels - Walnut","Wood Grip Panels - Rosewood",
+  "Wood Grip Panels - Cocobolo","Wood Grip Panels - Ivory Micarta",
+  "G10 Grip Panels","Micarta Grip Panels","Polymer Frame (integral)",
+  "Ivory","Stag / Antler","Pearl (Mother of Pearl)",
+  "Folding Stock","Telescoping / Collapsible Stock","Thumbhole Stock",
+  "Pistol Grip Stock","Straight Grip Stock","Adjustable Cheekpiece",
+  "McMillan Fiberglass","HS Precision","Other"
+];
+
+var COUNTRIES = [
+  // North America
+  "United States","Confederate States of America","Republic of Texas",
+  "Canada","Mexico","Cuba","Puerto Rico",
+  // Western Europe
+  "United Kingdom","England","Scotland","Ireland",
+  "France","Germany","West Germany","East Germany","Nazi Germany (Third Reich)",
+  "Weimar Republic","Imperial Germany","Prussia",
+  "Austria","Austria-Hungary","Habsburg Empire",
+  "Belgium","Netherlands","Luxembourg","Switzerland","Liechtenstein",
+  "Spain","Portugal","Italy","Kingdom of Italy","Papal States",
+  "Denmark","Norway","Sweden","Finland","Iceland",
+  "Greece","Malta","Cyprus",
+  // Eastern Europe
+  "Russia","Soviet Union (USSR)","Russian Empire",
+  "Poland","Czechoslovakia","Czech Republic","Slovakia",
+  "Hungary","Romania","Bulgaria","Yugoslavia","Serbia","Croatia",
+  "Slovenia","Bosnia and Herzegovina","Montenegro","Kosovo","North Macedonia",
+  "Albania","Estonia","Latvia","Lithuania",
+  "Belarus","Ukraine","Moldova",
+  // Middle East & Central Asia
+  "Turkey","Ottoman Empire","Israel","Palestine",
+  "Egypt","Jordan","Syria","Lebanon","Iraq","Iran","Persia",
+  "Saudi Arabia","Yemen","Kuwait","Bahrain","UAE","Oman","Qatar",
+  "Afghanistan","Pakistan","Kazakhstan","Uzbekistan","Turkmenistan",
+  "Kyrgyzstan","Tajikistan","Azerbaijan","Georgia","Armenia",
+  // Asia-Pacific
+  "China","Republic of China (Taiwan)","Qing Dynasty China",
+  "Japan","Imperial Japan","Korea","North Korea","South Korea",
+  "India","British India","Burma / Myanmar","Thailand","Siam",
+  "Vietnam","North Vietnam","South Vietnam","French Indochina",
+  "Cambodia","Laos","Indonesia","Dutch East Indies","Philippines",
+  "Malaysia","Singapore","Australia","New Zealand","Papua New Guinea",
+  // Africa
+  "South Africa","Rhodesia / Zimbabwe","Kenya","Ethiopia","Egypt",
+  "Nigeria","Ghana","Angola","Mozambique","Tanzania","Sudan",
+  "Libya","Tunisia","Algeria","Morocco","Belgian Congo / DRC",
+  // Latin America & Caribbean
+  "Brazil","Argentina","Chile","Colombia","Venezuela","Peru","Bolivia",
+  "Ecuador","Uruguay","Paraguay","Cuba","Dominican Republic","Haiti",
+  // International / Multi-nation
+  "NATO (standardized)","Warsaw Pact (standardized)",
+  "Other"
+];
+
+makeSearchable('country-search', 'country-select', 'country-other', COUNTRIES, document.getElementById('country-search').value);
+makeSearchable('cal-search',    'cal-select',    'cal-other',    CALIBERS, document.getElementById('cal-search').value);
+makeSearchable('action-search', 'action-select', 'action-other', ACTIONS,  document.getElementById('action-search').value);
+makeSearchable('finish-search', 'finish-select', 'finish-other', FINISHES, document.getElementById('finish-search').value);
+makeSearchable('stock-search',  'stock-select',  'stock-other',  STOCKS,   document.getElementById('stock-search').value);
+
+function setAcqSource(type) {
+    // Map each panel to its value-carrying field name
+    var fieldMap = {
+        'ffl':        'acquired_from_ffl_id',
+        'individual': 'acquired_from_individual_id',
+        'other':      'acquired_from_name'
+    };
+    ['ffl','individual','other'].forEach(function(t) {
+        var div = document.getElementById('acq-' + t);
+        var show = t === type;
+        div.style.display = show ? 'flex' : 'none';
+        // Only disable the specific named field, not all inputs in the div
+        var field = div.querySelector('[name="' + fieldMap[t] + '"]');
+        if (field) field.disabled = !show;
+    });
+}
+
+{% if is_edit %}
+  {% if firearm.acquired_from_ffl_id %}
+    document.getElementById('acq-r-ffl').checked = true; setAcqSource('ffl');
+  {% elif firearm.acquired_from_individual_id %}
+    document.getElementById('acq-r-individual').checked = true; setAcqSource('individual');
+  {% else %}
+    document.getElementById('acq-r-other').checked = true; setAcqSource('other');
+  {% endif %}
+{% else %}
+    document.getElementById('acq-r-ffl').checked = true; setAcqSource('ffl');
+{% endif %}
+
+function toggleDisp(show) {
+    document.getElementById('disp-panel').style.display = show ? 'block' : 'none';
+}
+
+function setDispSource(type) {
+    var fieldMap = {
+        'ffl':        'disposed_to_ffl_id',
+        'individual': 'disposed_to_individual_id',
+        'other':      'disposed_to_name'
+    };
+    ['ffl','individual','other'].forEach(function(t) {
+        var div = document.getElementById('disp-' + t);
+        if (!div) return;
+        var show = t === type;
+        div.style.display = show ? 'flex' : 'none';
+        var field = div.querySelector('[name="' + fieldMap[t] + '"]');
+        if (field) field.disabled = !show;
+    });
+}
+
+{% if is_edit and firearm.date_disposed %}
+  {% if firearm.disposed_to_ffl_id %}
+    document.getElementById('disp-r-ffl').checked = true; setDispSource('ffl');
+  {% elif firearm.disposed_to_individual_id %}
+    document.getElementById('disp-r-individual').checked = true; setDispSource('individual');
+  {% else %}
+    document.getElementById('disp-r-other').checked = true; setDispSource('other');
+  {% endif %}
+{% else %}
+    document.getElementById('disp-r-ffl').checked = true; setDispSource('ffl');
+{% endif %}
+
+function toggleSection(id, show) {
+    var el = document.getElementById(id);
+    if (id === 'nfa-fields') {
+        el.style.display = show ? 'block' : 'none';
+    } else {
+        el.style.display = show ? 'flex' : 'none';
+    }
+}
+</script>
+{% endblock %}

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}FFLs{% endblock %}
+{% block page_title %}FFL Dealers{% endblock %}
+{% block topbar_actions %}<a href="/ffls/new" class="btn btn-primary">+ Add FFL</a>{% endblock %}
+{% block content %}
+<form method="get" action="/ffls" class="search-bar">
+    <input type="text" name="q" value="{{ q }}" placeholder="Search name, FFL#, city…">
+    <button type="submit" class="btn btn-secondary btn-sm">Search</button>
+    <span class="text-muted" style="font-size:12px;">{{ ffls|length }} FFL{{ 's' if ffls|length != 1 }}</span>
+</form>
+<div class="card">
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Business Name</th>
+                    <th>FFL Number</th>
+                    <th>License Type</th>
+                    <th>City / State</th>
+                    <th>Phone</th>
+                    <th>Expires</th>
+                    <th>Files</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for ffl in ffls %}
+                <tr>
+                    <td><a href="/ffls/{{ ffl.id }}" class="text-accent">{{ ffl.business_name }}</a></td>
+                    <td class="mono">{{ ffl.ffl_number }}</td>
+                    <td>{{ ffl.license_type or '—' }}</td>
+                    <td>{{ ffl.city or '' }}{% if ffl.city and ffl.state %}, {% endif %}{{ ffl.state or '' }}</td>
+                    <td>{{ ffl.phone | phone or '—' }}</td>
+                    <td>{{ ffl.expiration_date.strftime('%m/%d/%Y') if ffl.expiration_date else '—' }}</td>
+                    <td>{{ ffl.attachments|length }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="7" style="text-align:center;padding:30px;color:var(--muted);">No FFLs yet. <a href="/ffls/new" class="text-accent">Add one →</a></td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endblock %}

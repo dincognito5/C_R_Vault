@@ -1,0 +1,153 @@
+{% extends "base.html" %}
+{% block title %}{{ ffl.business_name }}
+{% endblock %}
+{% block page_title %}{{ ffl.business_name }}
+{% endblock %}
+{% block topbar_actions %}
+    <a href="/ffls/{{ ffl.id }}/edit" class="btn btn-secondary" title="Edit">&#9999;<span class="btn-label"> Edit</span></a>
+    <form method="post" action="/ffls/{{ ffl.id }}/delete"
+          onsubmit="return confirm('Permanently delete {{ ffl.business_name }} and all its attachments? This cannot be undone.')">
+        <button type="submit" class="btn btn-danger" title="Delete">&#128465;<span class="btn-label"> Delete</span></button>
+    </form>
+    <a href="/ffls" class="btn btn-secondary" title="Back to list">&#8592;<span class="btn-label"> Back</span></a>
+
+{% endblock %}
+{% block content %}
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom:16px;">FFL Details</div>
+    <div class="detail-grid">
+        <div class="detail-item"><label>FFL Number</label><div class="value mono">{{ ffl.ffl_number }}</div></div>
+        <div class="detail-item"><label>License Type</label><div class="value">{{ ffl.license_type or '—' }}</div></div>
+        <div class="detail-item"><label>Contact</label><div class="value">{{ ffl.contact_name or '—' }}</div></div>
+        <div class="detail-item"><label>Phone</label><div class="value">{{ ffl.phone | phone or '—' }}</div></div>
+        <div class="detail-item"><label>Email</label><div class="value">{{ ffl.email or '—' }}</div></div>
+        <div class="detail-item"><label>Address</label>
+            <div class="value">
+                {{ ffl.address_line1 or '' }}<br>
+                {% if ffl.address_line2 %}{{ ffl.address_line2 }}<br>{% endif %}
+                {{ ffl.city or '' }}{% if ffl.city and ffl.state %}, {% endif %}{{ ffl.state or '' }} {{ ffl.zip_code or '' }}
+            </div>
+        </div>
+        <div class="detail-item"><label>License Expires</label><div class="value">{{ ffl.expiration_date.strftime('%m/%d/%Y') if ffl.expiration_date else '—' }}</div></div>
+    </div>
+    {% if ffl.notes %}<div style="margin-top:12px;"><label>Notes</label><div class="value" style="margin-top:4px;">{{ ffl.notes }}</div></div>{% endif %}
+</div>
+
+
+
+{% if ffl.license_history %}
+<div class="card" style="margin-top:20px;">
+    <div class="card-title" style="margin-bottom:6px;">License Renewal History</div>
+    <p class="text-muted" style="font-size:12px; margin-bottom:12px;">
+        Previous license numbers and expiration dates, recorded automatically when this
+        dealer's license number or expiration changed. Current number:
+        <span class="mono">{{ ffl.ffl_number }}</span>.
+    </p>
+    <div class="table-wrap" style="overflow-x:auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Previous FFL Number</th>
+                    <th>Previous Expiration</th>
+                    <th>Recorded</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for h in ffl.license_history %}
+                <tr>
+                    <td class="mono" style="font-size:13px;">{{ h.old_ffl_number or '-' }}</td>
+                    <td style="font-size:13px;">{{ h.old_expiration_date.strftime('%m/%d/%Y') if h.old_expiration_date else '-' }}</td>
+                    <td style="font-size:13px;">{{ h.changed_at.strftime('%m/%d/%Y') if h.changed_at else '-' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+
+<div class="card" style="margin-top:20px;">
+    <div class="card-title" style="margin-bottom:14px;">Associated Firearms</div>
+    {% if associated_firearms %}
+    <table>
+        <thead>
+            <tr>
+                <th style="width:55px;">#</th>
+                <th>Manufacturer / Model</th>
+                <th>Serial Number</th>
+                <th>Caliber</th>
+                <th>Role</th>
+                <th style="width:90px;"></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for f in associated_firearms %}
+            <tr>
+                <td class="mono">{{ f.item_number }}</td>
+                <td>{{ f.manufacturer }} {{ f.model }}</td>
+                <td class="mono">{{ f.serial_number }}</td>
+                <td>{{ f.caliber_gauge }}</td>
+                <td class="text-muted" style="font-size:12px;">
+                    {% if f.acquired_from_ffl_id == ffl.id %}Acquired{% endif %}
+                    {% if f.acquired_from_ffl_id == ffl.id and f.disposed_to_ffl_id == ffl.id %} / {% endif %}
+                    {% if f.disposed_to_ffl_id == ffl.id %}Disposed{% endif %}
+                </td>
+                <td><a href="/firearms/{{ f.id }}" class="btn btn-secondary btn-sm">View</a></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="text-muted" style="font-size:13px;">No firearms are associated with this record.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <div class="card-title" style="margin-bottom:14px;">Attachments (License Scans, etc.)</div>
+    {% if ffl.attachments %}
+    <div class="file-list mb-16">
+        {% for att in ffl.attachments %}
+        <div class="file-item">
+            {% if att.mime_type and att.mime_type.startswith('image/') %}
+            <a href="/attachments/{{ att.id }}" target="_blank" style="flex-shrink:0;">
+                <img src="/attachments/{{ att.id }}"
+                     style="width:60px;height:48px;object-fit:cover;border-radius:3px;border:1px solid var(--border);"
+                     alt="{{ att.original_filename }}">
+            </a>
+            {% else %}
+            <div style="width:60px;height:48px;flex-shrink:0;background:var(--surface2);border:1px solid var(--border);border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:20px;">
+                📄
+            </div>
+            {% endif %}
+            <div style="flex:1; min-width:0;">
+                <div class="file-name"><a href="/attachments/{{ att.id }}" class="text-accent" target="_blank">{{ att.original_filename }}</a>{% if att.description %}<span class="text-muted" style="font-size:11px;"> — {{ att.description }}</span>{% endif %}</div>
+                <div class="file-meta">{{ att.mime_type }} &bull; {{ '{:,.0f}'.format(att.file_size / 1024) }} KB</div>
+                <form method="post" action="/attachments/{{ att.id }}/description"
+                      style="display:flex; gap:6px; margin-top:5px; align-items:center;">
+                    <input type="text" name="description" value="{{ att.description or '' }}"
+                           placeholder="Add description…"
+                           style="font-size:11px; padding:4px 8px; height:auto;">
+                    <button type="submit" class="btn btn-secondary btn-sm" style="white-space:nowrap;">Save</button>
+                </form>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px; flex-shrink:0;">
+                <a href="/attachments/{{ att.id }}/download"
+                   class="btn btn-secondary btn-sm" title="Download">⬇ Download</a>
+                <form method="post" action="/attachments/{{ att.id }}/delete" onsubmit="return confirm('Delete?')">
+                    <button type="submit" class="btn btn-danger btn-sm" style="width:100%;">✕ Delete</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+    <form method="post" action="/ffls/{{ ffl.id }}/upload" enctype="multipart/form-data">
+        <div class="form-grid" style="grid-template-columns: 1fr 1fr auto;">
+            <div class="form-group"><label>File</label><input type="file" name="files" multiple required></div>
+            <div class="form-group" style="justify-content:flex-end;"><label>&nbsp;</label><button type="submit" class="btn btn-primary">Upload</button></div>
+        </div>
+    </form>
+</div>
+
+
+{% endblock %}

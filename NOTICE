@@ -1,0 +1,37 @@
+C&R Vault — Self-Hosted Firearms Inventory System
+Copyright (C) 2026
+
+This software was developed as a personal project for managing a
+Curios & Relics (C&R) firearms collection in compliance with ATF
+record-keeping requirements under 27 CFR 478.125.
+
+-------------------------------------------------------------------------------
+
+THIRD-PARTY COMPONENTS
+
+This software uses the following open-source components. Their licenses
+are separate from and do not affect the CC BY-NC-SA 4.0 license that
+governs C&R Vault itself.
+
+  FastAPI          - MIT License        https://fastapi.tiangolo.com
+  SQLAlchemy       - MIT License        https://www.sqlalchemy.org
+  PostgreSQL       - PostgreSQL License https://www.postgresql.org
+  Uvicorn          - BSD License        https://www.uvicorn.org
+  WeasyPrint       - BSD License        https://weasyprint.org
+  bcrypt           - Apache 2.0         https://pypi.org/project/bcrypt
+  python-jose      - MIT License        https://pypi.org/project/python-jose
+  Docker           - Apache 2.0         https://www.docker.com
+  IBM Plex Sans    - SIL OFL 1.1        https://fonts.google.com/specimen/IBM+Plex+Sans
+
+-------------------------------------------------------------------------------
+
+DISCLAIMER
+
+C&R Vault is a software tool to assist with record-keeping. It does not
+constitute legal advice and does not guarantee compliance with any law or
+regulation. Users are solely responsible for ensuring their records meet
+all applicable federal, state, and local requirements. Always consult a
+qualified attorney for legal guidance.
+
+The authors make no warranty, express or implied, regarding the fitness
+of this software for any particular purpose.

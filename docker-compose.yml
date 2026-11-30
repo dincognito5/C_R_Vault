@@ -1,0 +1,47 @@
+# ── C&R Vault — Docker Compose Configuration ──────────────────────────────────
+#
+# Sensitive values are loaded from a .env file in this directory.
+# Copy .env.example to .env and fill in your values before first run.
+# Never commit .env to source control.
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: crvault
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: crvault
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crvault"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  web:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DB_PASSWORD: ${DB_PASSWORD}
+      DB_HOST: db
+      DB_USER: crvault
+      DB_NAME: crvault
+      SECRET_KEY: ${SECRET_KEY}
+      ADMIN_USERNAME: ${ADMIN_USERNAME}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      UPLOAD_DIR: /app/uploads
+      HTTPS: "${HTTPS}"
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  uploads:

@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}Audit Log{% endblock %}
+{% block page_title %}Audit Log{% endblock %}
+{% block topbar_actions %}
+    <a href="/settings" class="btn btn-secondary">&#8592; Settings</a>
+{% endblock %}
+{% block content %}
+
+<div class="card mb-24">
+    <div style="display:flex; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:16px;">
+        <div>
+            <div class="card-title" style="margin-bottom:4px;">Activity Log</div>
+            <div class="text-muted" style="font-size:12px;">
+                Showing {{ entries|length }} event{{ 's' if entries|length != 1 }}{% if current_limit != 'all' %}, newest first (max {{ current_limit }}){% else %}, all matching, newest first{% endif %}.
+            </div>
+        </div>
+
+        {# ── Combined filter bar ── #}
+        <form method="get" action="/settings/audit"
+              style="display:flex; align-items:flex-end; gap:10px; flex-wrap:wrap;">
+            <div style="display:flex; flex-direction:column; gap:3px;">
+                <label class="text-muted" style="font-size:11px;">Action</label>
+                <select name="action" style="font-size:13px; padding:5px 8px; min-width:130px;">
+                    <option value="">All actions</option>
+                    {% for a in actions %}
+                    <option value="{{ a }}" {% if a == current_action %}selected{% endif %}>{{ a }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:3px;">
+                <label class="text-muted" style="font-size:11px;">From</label>
+                <input type="date" name="date_from" value="{{ date_from }}"
+                       style="font-size:13px; padding:4px 6px;">
+            </div>
+            <div style="display:flex; flex-direction:column; gap:3px;">
+                <label class="text-muted" style="font-size:11px;">To</label>
+                <input type="date" name="date_to" value="{{ date_to }}"
+                       style="font-size:13px; padding:4px 6px;">
+            </div>
+            <div style="display:flex; flex-direction:column; gap:3px;">
+                <label class="text-muted" style="font-size:11px;">Show</label>
+                <select name="limit" style="font-size:13px; padding:5px 8px;">
+                    {% for opt in ['100', '500', '1000', 'all'] %}
+                    <option value="{{ opt }}" {% if opt == current_limit %}selected{% endif %}>{{ 'All' if opt == 'all' else opt }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <button type="submit" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;">Apply</button>
+            {% if current_action or date_from or date_to or current_limit != '500' %}
+            <a href="/settings/audit" class="btn btn-secondary" style="font-size:12px; padding:6px 12px;">Clear</a>
+            {% endif %}
+        </form>
+    </div>
+
+    {% if entries %}
+    <div class="table-wrap" style="overflow-x:auto;">
+        <table id="audit-table">
+            <thead>
+                <tr>
+                    <th style="white-space:nowrap;">Timestamp</th>
+                    <th>User</th>
+                    <th>Action</th>
+                    <th>Type</th>
+                    <th>Record</th>
+                    <th>Detail</th>
+                    <th>IP Address</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for e in entries %}
+                <tr>
+                    <td style="white-space:nowrap; font-size:12px;">
+                        {{ e.timestamp.strftime('%Y-%m-%d %H:%M:%S') if e.timestamp else '-' }}
+                    </td>
+                    <td style="font-size:12px;">{{ e.username or '-' }}</td>
+                    <td style="font-size:12px;">
+                        {% if e.action == 'login_failed' %}
+                        <span class="badge badge-danger" style="font-size:10px;">{{ e.action }}</span>
+                        {% elif e.action == 'delete' %}
+                        <span class="badge badge-danger" style="font-size:10px;">{{ e.action }}</span>
+                        {% elif e.action == 'create' %}
+                        <span class="badge badge-active" style="font-size:10px;">{{ e.action }}</span>
+                        {% else %}
+                        <span class="badge" style="font-size:10px;">{{ e.action or '-' }}</span>
+                        {% endif %}
+                    </td>
+                    <td style="font-size:12px;">{{ e.entity_type or '-' }}</td>
+                    <td style="font-size:12px;">{{ e.entity_id or '-' }}</td>
+                    <td style="font-size:12px;">{{ e.detail or '-' }}</td>
+                    <td style="font-size:12px; white-space:nowrap;">{{ e.ip_address or '-' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <div class="text-muted" style="padding:24px; text-align:center;">
+        No audit entries{{ ' match these filters' if (current_action or date_from or date_to) else ' yet' }}.
+    </div>
+    {% endif %}
+</div>
+
+<div class="text-muted" style="font-size:11px; line-height:1.6;">
+    The audit log records logins, failed login attempts, and create / update / delete
+    actions on firearms, FFLs, individuals, and users, plus admin actions such as
+    database restores and SQL patches. Entries are append-only and are included in
+    database backups.
+</div>
+
+{% endblock %}

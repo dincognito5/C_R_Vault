@@ -1,0 +1,161 @@
+{% extends "base.html" %}
+{% block title %}User Profiles{% endblock %}
+{% block page_title %}User Profiles{% endblock %}
+{% block topbar_actions %}
+    <a href="/settings" class="btn btn-secondary">← Settings</a>
+{% endblock %}
+{% block content %}
+
+{% if saved %}
+<div class="alert alert-success">Changes saved.</div>
+{% endif %}
+{% if error %}
+<div class="alert alert-error">{{ error }}</div>
+{% endif %}
+
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom:16px;">Users</div>
+    {% for u in users %}
+    <div class="card" style="margin-bottom:12px; background:var(--surface2);">
+        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+
+            {# ── Identity ── #}
+            <div style="min-width:160px;">
+                <div style="font-weight:600; font-size:14px;">
+                    {{ u.username }}
+                    {% if u.id == user.id %}
+                    <span class="badge badge-active" style="font-size:9px; margin-left:4px;">You</span>
+                    {% endif %}
+                </div>
+                <div class="text-muted" style="font-size:12px;">{{ u.full_name or '—' }}</div>
+                <div class="text-muted" style="font-size:11px;">
+                    Created {{ u.created_at.strftime('%m/%d/%Y') if u.created_at else '—' }}
+                </div>
+            </div>
+
+            {# ── Role ── #}
+            <div style="min-width:220px;">
+                {% if u.id == user.id %}
+                    <span class="badge badge-cr" style="font-size:11px;">{{ u.role }}</span>
+                    <div class="text-muted" style="font-size:11px; margin-top:4px;">
+                        Use Settings → Profile to edit your own account.
+                    </div>
+                {% else %}
+                <form method="post" action="/settings/users/{{ u.id }}/role"
+                      style="display:flex; gap:6px; align-items:center;">
+                    <select name="role" style="width:auto; padding:4px 8px; font-size:12px;">
+                        <option value="read"  {% if u.role == 'read'  %}selected{% endif %}>Read Only</option>
+                        <option value="write" {% if u.role == 'write' %}selected{% endif %}>Read / Write</option>
+                        <option value="admin" {% if u.role == 'admin' %}selected{% endif %}>Admin</option>
+                    </select>
+                    <button type="submit" class="btn btn-secondary btn-sm">Save Role</button>
+                </form>
+                {% endif %}
+            </div>
+
+            {# ── Actions ── #}
+            {% if u.id != user.id %}
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <button class="btn btn-secondary btn-sm"
+                        onclick="toggleReset('reset-{{ u.id }}')">
+                    🔑 Reset Password
+                </button>
+                <form method="post" action="/settings/users/{{ u.id }}/delete"
+                      onsubmit="return confirm('Delete user {{ u.username }}? This cannot be undone.')">
+                    <button type="submit" class="btn btn-danger btn-sm">🗑 Delete</button>
+                </form>
+            </div>
+            {% endif %}
+        </div>
+
+        {# ── Inline reset password form (hidden by default) ── #}
+        {% if u.id != user.id %}
+        <div id="reset-{{ u.id }}" style="display:none; margin-top:14px; padding-top:14px;
+             border-top:1px solid var(--border);">
+            <div style="font-size:12px; font-weight:600; color:var(--muted);
+                        text-transform:uppercase; letter-spacing:.05em; margin-bottom:10px;">
+                Reset Password for {{ u.username }}
+            </div>
+            <form method="post" action="/settings/users/{{ u.id }}/reset-password">
+                <div class="form-grid" style="grid-template-columns:1fr 1fr; gap:10px;">
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label>New Password</label>
+                        <input type="password" name="new_password"
+                               autocomplete="new-password"
+                               placeholder="Min 10 characters" required>
+                    </div>
+                    <div class="form-group" style="margin-bottom:0;">
+                        <label>Confirm New Password</label>
+                        <input type="password" name="confirm_password"
+                               autocomplete="new-password" required>
+                    </div>
+                </div>
+                <div style="margin-top:10px; display:flex; gap:8px;">
+                    <button type="submit" class="btn btn-primary btn-sm">Save New Password</button>
+                    <button type="button" class="btn btn-secondary btn-sm"
+                            onclick="toggleReset('reset-{{ u.id }}')">Cancel</button>
+                </div>
+            </form>
+        </div>
+        {% endif %}
+    </div>
+    {% endfor %}
+</div>
+
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom:16px;">Add New User</div>
+    <form method="post" action="/settings/users/new">
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Username *</label>
+                <input type="text" name="username" required placeholder="e.g. jsmith"
+                       autocomplete="off">
+            </div>
+            <div class="form-group">
+                <label>Password * <span class="text-muted" style="font-weight:400;">(min 10 characters)</span></label>
+                <input type="password" name="password" required autocomplete="new-password">
+            </div>
+            <div class="form-group">
+                <label>Role</label>
+                <select name="role">
+                    <option value="read">Read Only — view inventory, cannot add or edit</option>
+                    <option value="write">Read / Write — add and edit, cannot manage users</option>
+                    <option value="admin">Admin — full access including user management</option>
+                </select>
+            </div>
+        </div>
+        <div style="margin-top:16px;">
+            <button type="submit" class="btn btn-primary">Add User</button>
+        </div>
+    </form>
+</div>
+
+<div class="card">
+    <div class="card-title" style="margin-bottom:10px;">Role Permissions</div>
+    <table style="font-size:13px;">
+        <thead>
+            <tr>
+                <th>Permission</th>
+                <th>Read Only</th>
+                <th>Read / Write</th>
+                <th>Admin</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr><td>View inventory, FFLs, individuals</td><td>✅</td><td>✅</td><td>✅</td></tr>
+            <tr><td>Generate reports</td><td>✅</td><td>✅</td><td>✅</td></tr>
+            <tr><td>Add / edit firearms, FFLs, individuals</td><td>—</td><td>✅</td><td>✅</td></tr>
+            <tr><td>Upload attachments</td><td>—</td><td>✅</td><td>✅</td></tr>
+            <tr><td>Manage users &amp; reset passwords</td><td>—</td><td>—</td><td>✅</td></tr>
+            <tr><td>Backup &amp; Restore</td><td>—</td><td>—</td><td>✅</td></tr>
+        </tbody>
+    </table>
+</div>
+
+<script>
+function toggleReset(id) {
+    var el = document.getElementById(id);
+    el.style.display = el.style.display === 'none' ? 'block' : 'none';
+}
+</script>
+{% endblock %}

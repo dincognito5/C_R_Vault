@@ -1,0 +1,169 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block page_title %}Dashboard{% endblock %}
+{% block topbar_actions %}
+    <a href="/firearms/new" class="btn btn-primary">+ Add Firearm</a>
+{% endblock %}
+
+{% block content %}
+{% if show_license_alert %}
+<div class="alert {{ 'alert-error' if license_days < 0 else 'alert-warning' }}" style="margin-bottom:16px;">
+    {% if license_days < 0 %}
+    <strong>Your C&amp;R license expired on {{ user.license_expiration.strftime('%m/%d/%Y') }}</strong>
+    ({{ -license_days }} day{{ 's' if -license_days != 1 }} ago).
+    {% elif license_days == 0 %}
+    <strong>Your C&amp;R license expires today</strong> ({{ user.license_expiration.strftime('%m/%d/%Y') }}).
+    {% else %}
+    <strong>Your C&amp;R license expires in {{ license_days }} day{{ 's' if license_days != 1 }}</strong>
+    ({{ user.license_expiration.strftime('%m/%d/%Y') }}).
+    {% endif %}
+    Once renewed, <a href="/settings/profile" class="text-accent">update your license number and expiration</a>.
+</div>
+{% endif %}
+<div class="stats-grid">
+    <a href="/firearms?disposition=active&filter_type=all" class="stat-card" title="View active firearms">
+        <div class="stat-value">{{ stats.total }}</div>
+        <div class="stat-label">Active Firearms</div>
+    </a>
+    <a href="/firearms?disposition=active&filter_type=cr" class="stat-card" title="View C&amp;R items">
+        <div class="stat-value">{{ stats.cr }}</div>
+        <div class="stat-label">C&amp;R Items</div>
+    </a>
+    <a href="/firearms?disposition=active&filter_type=nfa" class="stat-card" title="View NFA items">
+        <div class="stat-value">{{ stats.nfa }}</div>
+        <div class="stat-label">NFA Items</div>
+    </a>
+    <a href="/firearms?disposition=disposed&filter_type=all" class="stat-card" title="View disposed firearms">
+        <div class="stat-value">{{ stats.disposed }}</div>
+        <div class="stat-label">Disposed</div>
+    </a>
+    <div class="stat-card">
+        <div class="stat-value" id="collection-value"
+             style="filter:blur(6px);cursor:pointer;user-select:none;transition:filter 0.2s;"
+             title="Click to reveal"
+             onclick="revealValue(this);"
+             data-acquired="{{ '{:,.0f}'.format(stats.acquired_value) }}"
+             data-estimated="{{ '{:,.0f}'.format(stats.estimated_value) }}">
+            ${{ "{:,.0f}".format(stats.acquired_value) }}
+        </div>
+        <div class="stat-label" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:center;">
+            <span>Collection Value</span>
+            <span id="value-toggle-wrap" style="display:none;gap:4px;align-items:center;">
+                <button id="btn-acquired"
+                        onclick="setValueMode('acquired')"
+                        style="font-size:10px;padding:2px 7px;border-radius:10px;border:1px solid var(--accent);background:var(--accent);color:#000;cursor:pointer;font-weight:600;">
+                    Acquired
+                </button>
+                <button id="btn-estimated"
+                        onclick="setValueMode('estimated')"
+                        style="font-size:10px;padding:2px 7px;border-radius:10px;border:1px solid var(--border);background:transparent;color:var(--muted);cursor:pointer;">
+                    Estimated
+                </button>
+            </span>
+        </div>
+    </div>
+</div>
+
+<div class="card">
+    <div class="card-header">
+        <div class="card-title">Recently Acquired</div>
+        <a href="/firearms" class="btn btn-secondary btn-sm">View All</a>
+    </div>
+    {% if recent %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>#</th>
+                    <th>Manufacturer / Model</th>
+                    <th>Serial</th>
+                    <th>Type</th>
+                    <th>Caliber</th>
+                    <th>Date Acquired</th>
+                    <th>Tags</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for f in recent %}
+                <tr>
+                    <td><a href="/firearms/{{ f.id }}" class="text-accent mono">{{ f.item_number }}</a></td>
+                    <td><a href="/firearms/{{ f.id }}">{{ f.manufacturer }} {{ f.model }}</a></td>
+                    <td class="mono">{{ f.serial_number }}</td>
+                    <td>{{ f.firearm_type.value }}</td>
+                    <td>{{ f.caliber_gauge }}</td>
+                    <td>{{ f.date_acquired.strftime('%b %d, %Y') if f.date_acquired else '—' }}</td>
+                    <td>
+                        {% if f.is_nfa %}<span class="badge badge-nfa">NFA</span>{% endif %}
+                        {% if f.is_curio_relic %}<span class="badge badge-cr">C&amp;R</span>{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p class="text-muted" style="padding: 20px 0; text-align: center;">No firearms yet. <a href="/firearms/new" class="text-accent">Add your first item →</a></p>
+    {% endif %}
+</div>
+
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px;">
+    <div class="card">
+        <div class="card-title" style="margin-bottom: 14px;">Quick Reports</div>
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+            <a href="/reports/ad-record?include_disposed=true&filter_type=all" class="btn btn-secondary">📋 Full A&amp;D Record (PDF)</a>
+            <a href="/reports/ad-record?include_disposed=false&filter_type=cr" class="btn btn-secondary">📋 C&amp;R A&amp;D Record</a>
+            <a href="/reports/insurance" class="btn btn-secondary">🛡 Insurance Report (PDF)</a>
+        </div>
+    </div>
+    <div class="card">
+        <div class="card-title" style="margin-bottom: 14px;">Quick Links</div>
+        <div style="display: flex; flex-direction: column; gap: 8px;">
+            <a href="/ffls/new" class="btn btn-secondary">🏪 Add FFL</a>
+            <a href="/individuals/new" class="btn btn-secondary">👤 Add Individual</a>
+            <a href="/settings" class="btn btn-secondary">⚙ Settings / Profile</a>
+        </div>
+    </div>
+</div>
+<script>
+var valueRevealed = false;
+var valueMode = 'acquired';
+
+function revealValue(el) {
+    el.style.filter = 'none';
+    el.title = '';
+    el.onclick = null;
+    valueRevealed = true;
+    document.getElementById('value-toggle-wrap').style.display = 'flex';
+}
+
+function setValueMode(mode) {
+    valueMode = mode;
+    var el = document.getElementById('collection-value');
+    var acq = el.getAttribute('data-acquired');
+    var est = el.getAttribute('data-estimated');
+    el.textContent = '$' + (mode === 'acquired' ? acq : est);
+
+    var btnA = document.getElementById('btn-acquired');
+    var btnE = document.getElementById('btn-estimated');
+    if (mode === 'acquired') {
+        btnA.style.background = 'var(--accent)';
+        btnA.style.color = '#000';
+        btnA.style.borderColor = 'var(--accent)';
+        btnA.style.fontWeight = '600';
+        btnE.style.background = 'transparent';
+        btnE.style.color = 'var(--muted)';
+        btnE.style.borderColor = 'var(--border)';
+        btnE.style.fontWeight = 'normal';
+    } else {
+        btnE.style.background = 'var(--accent)';
+        btnE.style.color = '#000';
+        btnE.style.borderColor = 'var(--accent)';
+        btnE.style.fontWeight = '600';
+        btnA.style.background = 'transparent';
+        btnA.style.color = 'var(--muted)';
+        btnA.style.borderColor = 'var(--border)';
+        btnA.style.fontWeight = 'normal';
+    }
+}
+</script>
+{% endblock %}

@@ -1,0 +1,409 @@
+{% extends "base.html" %}
+{% block title %}Firearms{% endblock %}
+{% block page_title %}Firearms Inventory{% endblock %}
+{% block topbar_actions %}
+    <a href="/firearms/new" class="btn btn-primary">+ Add Firearm</a>
+{% endblock %}
+
+{% block content %}
+<form method="get" action="/firearms" class="search-bar" id="filter-form">
+    <div style="display:flex;align-items:center;gap:6px;">
+        <button type="button"
+                title="Clear search"
+                style="width:18px;height:18px;padding:0;line-height:16px;font-size:10px;
+                       font-weight:bold;text-align:center;background:var(--danger);color:#fff;
+                       border:none;border-radius:50%;cursor:pointer;flex-shrink:0;opacity:0.75;"
+                onmouseenter="this.style.opacity=1" onmouseleave="this.style.opacity=0.75"
+                onclick="document.getElementById('q').value='';document.getElementById('filter-form').submit();">x</button>
+        <input type="text" name="q" id="q" value="{{ q }}"
+               placeholder="Search manufacturer, model, serial, notes…"
+               style="max-width:320px;"
+           autocomplete="off">
+    </div>
+    <select name="filter_type" id="filter_type">
+        <option value="all" {% if filter_type == 'all' %}selected{% endif %}>All Types</option>
+        <option value="cr" {% if filter_type == 'cr' %}selected{% endif %}>C&amp;R Only</option>
+        <option value="nfa" {% if filter_type == 'nfa' %}selected{% endif %}>NFA Only</option>
+        <option value="general" {% if filter_type == 'general' %}selected{% endif %}>General Only</option>
+    </select>
+    <select name="sort" id="sort">
+        <option value="date_acquired" {% if sort == 'date_acquired' %}selected{% endif %}>Sort: Date Acquired</option>
+        <option value="item_number" {% if sort == 'item_number' %}selected{% endif %}>Sort: Item #</option>
+        <option value="manufacturer" {% if sort == 'manufacturer' %}selected{% endif %}>Sort: Manufacturer</option>
+        <option value="model" {% if sort == 'model' %}selected{% endif %}>Sort: Model</option>
+        <option value="caliber_gauge" {% if sort == 'caliber_gauge' %}selected{% endif %}>Sort: Caliber</option>
+        <option value="acquisition_price" {% if sort == 'acquisition_price' %}selected{% endif %}>Sort: Price</option>
+    </select>
+    <select name="order" id="order">
+        <option value="desc" {% if order == 'desc' %}selected{% endif %}>↓ Desc</option>
+        <option value="asc" {% if order == 'asc' %}selected{% endif %}>↑ Asc</option>
+    </select>
+    <select name="disposition" id="disposition">
+        <option value="active" {% if disposition == 'active' %}selected{% endif %}>Active Only</option>
+        <option value="disposed" {% if disposition == 'disposed' %}selected{% endif %}>Disposed Only</option>
+        <option value="all" {% if disposition == 'all' %}selected{% endif %}>All (incl. Disposed)</option>
+    </select>
+    <select name="per_page" id="per_page">
+        <option value="25"  {% if per_page == 25  %}selected{% endif %}>25 / page</option>
+        <option value="50"  {% if per_page == 50  %}selected{% endif %}>50 / page</option>
+        <option value="100" {% if per_page == 100 %}selected{% endif %}>100 / page</option>
+        <option value="9999"{% if per_page >= 999 %}selected{% endif %}>All</option>
+    </select>
+    <div style="position:relative;display:inline-block;">
+        <button type="button" id="col-toggle-btn"
+                style="padding:6px 12px;font-size:12px;background:var(--surface2);border:1px solid var(--border);
+                       border-radius:4px;cursor:pointer;color:var(--text);white-space:nowrap;"
+                onclick="toggleColMenu()">Columns &#9660;</button>
+        <div id="col-menu"
+             style="display:none;position:absolute;top:110%;right:0;z-index:200;
+                    background:var(--surface);border:1px solid var(--border);border-radius:6px;
+                    padding:10px 14px;min-width:180px;box-shadow:0 4px 16px rgba(0,0,0,0.3);">
+            <div style="font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;">Show / Hide Columns</div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-photo"  onchange="toggleCol(this)" checked> Photo</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-num"    onchange="toggleCol(this)" checked> #</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-mfg"    onchange="toggleCol(this)" checked> Manufacturer / Model</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-serial" onchange="toggleCol(this)" checked> Serial Number</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-type"   onchange="toggleCol(this)" checked> Type</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-cal"    onchange="toggleCol(this)" checked> Caliber / Gauge</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-date"   onchange="toggleCol(this)" checked> Date Acquired</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-src"    onchange="toggleCol(this)" checked> Source</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-price"  onchange="toggleCol(this)" checked> Price</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-tags"   onchange="toggleCol(this)" checked> Tags</label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;padding:3px 0;user-select:none;"><input type="checkbox" data-col="col-status" onchange="toggleCol(this)" checked> Status</label>
+            <div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);display:flex;gap:6px;">
+                <button type="button" onclick="setAllCols(true)"  style="flex:1;font-size:11px;padding:3px 0;background:var(--surface2);border:1px solid var(--border);border-radius:3px;cursor:pointer;color:var(--text);">All</button>
+                <button type="button" onclick="setAllCols(false)" style="flex:1;font-size:11px;padding:3px 0;background:var(--surface2);border:1px solid var(--border);border-radius:3px;cursor:pointer;color:var(--text);">None</button>
+            </div>
+        </div>
+    </div>
+    <span class="text-muted" style="font-size:12px;">{{ total_count }} result{{ 's' if total_count != 1 }}</span>
+</form>
+
+<div class="card">
+    <div class="table-wrap firearms-table-wrap" style="overflow-x:auto;">
+        <table id="firearms-table" style="table-layout:fixed;width:100%;">
+            <colgroup>
+                <col id="col-photo"  style="width:64px;">
+                <col id="col-num"    style="width:55px;">
+                <col id="col-mfg"    style="width:200px;">
+                <col id="col-serial" style="width:110px;">
+                <col id="col-type"   style="width:130px;">
+                <col id="col-cal"    style="width:130px;">
+                <col id="col-date"   style="width:105px;">
+                <col id="col-src"    style="width:140px;">
+                <col id="col-price"  style="width:90px;">
+                <col id="col-tags"   style="width:80px;">
+                <col id="col-status" style="width:80px;">
+            </colgroup>
+            <thead>
+                <tr>
+                    <th style="position:relative;">Photo</th>
+                    <th style="position:relative;"><a href="?sort=item_number&order={{ 'asc' if sort == 'item_number' and order == 'desc' else 'desc' }}&q={{ q }}&filter_type={{ filter_type }}&per_page={{ per_page }}&disposition={{ disposition }}">#</a></th>
+                    <th style="position:relative;overflow:hidden;"><a href="?sort=manufacturer&order={{ 'asc' if sort == 'manufacturer' and order == 'desc' else 'desc' }}&q={{ q }}&filter_type={{ filter_type }}&per_page={{ per_page }}&disposition={{ disposition }}">Manufacturer / Model</a></th>
+                    <th style="position:relative;overflow:hidden;">Serial Number</th>
+                    <th style="position:relative;overflow:hidden;">Type</th>
+                    <th style="position:relative;overflow:hidden;">Caliber / Gauge</th>
+                    <th style="position:relative;overflow:hidden;"><a href="?sort=date_acquired&order={{ 'asc' if sort == 'date_acquired' and order == 'desc' else 'desc' }}&q={{ q }}&filter_type={{ filter_type }}&per_page={{ per_page }}&disposition={{ disposition }}">Date Acquired</a></th>
+                    <th style="position:relative;overflow:hidden;">Source</th>
+                    <th style="position:relative;overflow:hidden;"><a href="?sort=acquisition_price&order={{ 'asc' if sort == 'acquisition_price' and order == 'desc' else 'desc' }}&q={{ q }}&filter_type={{ filter_type }}&per_page={{ per_page }}&disposition={{ disposition }}">Price</a></th>
+                    <th style="position:relative;overflow:hidden;">Tags</th>
+                    <th style="position:relative;overflow:hidden;">Status</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for f in firearms %}
+                <tr>
+                    <td style="padding:4px 8px;">
+                        {% set primary_img = namespace(att=none) %}
+                        {% for a in f.attachments %}
+                            {% if a.mime_type and a.mime_type.startswith('image/') %}
+                                {% if a.is_primary and not primary_img.att %}{% set primary_img.att = a %}{% endif %}
+                            {% endif %}
+                        {% endfor %}
+                        {% if not primary_img.att %}
+                            {% for a in f.attachments %}
+                                {% if a.mime_type and a.mime_type.startswith('image/') and not primary_img.att %}
+                                    {% set primary_img.att = a %}
+                                {% endif %}
+                            {% endfor %}
+                        {% endif %}
+                        {% if primary_img.att %}
+                        <a href="/firearms/{{ f.id }}">
+                            <img src="/attachments/{{ primary_img.att.id }}"
+                                 style="width:56px;height:42px;object-fit:cover;border-radius:3px;border:1px solid var(--border);display:block;"
+                                 alt="{{ f.manufacturer }} {{ f.model }}">
+                        </a>
+                        {% else %}
+                        <div style="width:56px;height:42px;background:var(--surface2);border:1px solid var(--border);border-radius:3px;"></div>
+                        {% endif %}
+                    </td>
+                    <td><a href="/firearms/{{ f.id }}" class="text-accent mono">{{ f.item_number }}</a></td>
+                    <td>
+                        <a href="/firearms/{{ f.id }}"><strong>{{ f.manufacturer }}</strong> {{ f.model }}</a>
+                    </td>
+                    <td class="mono" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;" title="{{ f.serial_number }}">{{ f.serial_number }}</td>
+                    <td style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;" title="{{ f.firearm_type.value }}">{{ f.firearm_type.value }}</td>
+                    <td style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;" title="{{ f.caliber_gauge }}">{{ f.caliber_gauge }}</td>
+                    <td>{{ f.date_acquired.strftime('%m/%d/%Y') if f.date_acquired else '--' }}</td>
+                    <td class="text-muted" style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis;">
+                        {% if f.acquired_from_ffl %}{{ f.acquired_from_ffl.business_name }}
+                        {% elif f.acquired_from_individual %}{{ f.acquired_from_individual.first_name }} {{ f.acquired_from_individual.last_name }}
+                        {% else %}{{ f.acquired_from_name or '--' }}{% endif %}
+                    </td>
+                    <td>{{ '${:,.2f}'.format(f.acquisition_price) if f.acquisition_price else '--' }}</td>
+                    <td>
+                        {% if f.is_nfa %}<span class="badge badge-nfa">NFA</span> {% endif %}
+                        {% if f.is_curio_relic %}<span class="badge badge-cr">C&amp;R</span>{% endif %}
+                    </td>
+                    <td>
+                        {% if f.is_active %}
+                            <span class="badge badge-active">Active</span>
+                        {% else %}
+                            <span class="badge badge-disposed">Disposed</span>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% else %}
+                <tr>
+                    <td colspan="10" style="text-align:center;padding:40px;color:var(--muted);">
+                        No firearms found. <a href="/firearms/new" class="text-accent">Add one →</a>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+
+    {# ── Mobile card layout (shown only on narrow screens) ── #}
+    <div class="firearms-cards">
+        {% for f in firearms %}
+        {% set primary_img = namespace(att=none) %}
+        {% for a in f.attachments %}
+            {% if a.mime_type and a.mime_type.startswith('image/') %}
+                {% if a.is_primary and not primary_img.att %}{% set primary_img.att = a %}{% endif %}
+            {% endif %}
+        {% endfor %}
+        {% if not primary_img.att %}
+            {% for a in f.attachments %}
+                {% if a.mime_type and a.mime_type.startswith('image/') and not primary_img.att %}
+                    {% set primary_img.att = a %}
+                {% endif %}
+            {% endfor %}
+        {% endif %}
+        <a href="/firearms/{{ f.id }}" class="firearm-card">
+            <div class="firearm-card-photo">
+                {% if primary_img.att %}
+                <img src="/attachments/{{ primary_img.att.id }}"
+                     alt="{{ f.manufacturer }} {{ f.model }}">
+                {% else %}
+                <div class="firearm-card-nophoto"></div>
+                {% endif %}
+            </div>
+            <div class="firearm-card-body">
+                <div class="firearm-card-title">
+                    <span class="firearm-card-num mono">#{{ f.item_number }}</span>
+                    <strong>{{ f.manufacturer }}</strong> {{ f.model }}
+                </div>
+                <div class="firearm-card-line mono">{{ f.serial_number }}</div>
+                <div class="firearm-card-line">
+                    {{ f.firearm_type.value }}{% if f.caliber_gauge %} &middot; {{ f.caliber_gauge }}{% endif %}
+                </div>
+                <div class="firearm-card-meta">
+                    {% if f.is_nfa %}<span class="badge badge-nfa">NFA</span>{% endif %}
+                    {% if f.is_curio_relic %}<span class="badge badge-cr">C&amp;R</span>{% endif %}
+                    {% if f.is_active %}
+                        <span class="badge badge-active">Active</span>
+                    {% else %}
+                        <span class="badge badge-disposed">Disposed</span>
+                    {% endif %}
+                    {% if f.acquisition_price %}
+                    <span class="firearm-card-price">{{ '${:,.0f}'.format(f.acquisition_price) }}</span>
+                    {% endif %}
+                </div>
+            </div>
+        </a>
+        {% else %}
+        <div style="text-align:center;padding:40px;color:var(--muted);">
+            No firearms found. <a href="/firearms/new" class="text-accent">Add one &rarr;</a>
+        </div>
+        {% endfor %}
+    </div>
+
+    {% if total_pages > 1 %}
+    <div class="pagination">
+        {% if page > 1 %}
+        <a href="?page={{ page-1 }}&q={{ q }}&sort={{ sort }}&order={{ order }}&filter_type={{ filter_type }}&per_page={{ per_page }}&disposition={{ disposition }}">← Prev</a>
+        {% endif %}
+        {% for p in range(1, total_pages + 1) %}
+            {% if p == page %}
+                <span class="active">{{ p }}</span>
+            {% elif p <= 3 or p >= total_pages - 2 or (p >= page - 2 and p <= page + 2) %}
+                <a href="?page={{ p }}&q={{ q }}&sort={{ sort }}&order={{ order }}&filter_type={{ filter_type }}&per_page={{ per_page }}&disposition={{ disposition }}">{{ p }}</a>
+            {% elif p == 4 or p == total_pages - 3 %}
+                <span>…</span>
+            {% endif %}
+        {% endfor %}
+        {% if page < total_pages %}
+        <a href="?page={{ page+1 }}&q={{ q }}&sort={{ sort }}&order={{ order }}&filter_type={{ filter_type }}&per_page={{ per_page }}&disposition={{ disposition }}">Next →</a>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+
+<script>
+(function () {
+    var form      = document.getElementById('filter-form');
+    var searchBox = document.getElementById('q');
+    var searchTimer;
+
+    // Submit immediately on select/checkbox changes
+    ['filter_type', 'sort', 'order', 'per_page', 'disposition'].forEach(function (id) {
+        var el = document.getElementById(id);
+        if (el) {
+            el.addEventListener('change', function () {
+                // Reset to page 1 on filter change
+                form.submit();
+            });
+        }
+    });
+
+    // Debounce the text search -- wait 400ms after typing stops
+    searchBox.addEventListener('input', function () {
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(function () {
+            form.submit();
+        }, 400);
+    });
+})();
+
+// -- Resizable columns ------------------------------------------------------
+(function () {
+    var table = document.getElementById('firearms-table');
+    if (!table) return;
+    var STORE = 'crvault_col_widths';
+    var colIds = ['col-photo','col-num','col-mfg','col-serial','col-type',
+                  'col-cal','col-date','col-src','col-price','col-tags','col-status'];
+    var defaults = {
+        'col-photo':'64px','col-num':'55px','col-mfg':'200px','col-serial':'110px',
+        'col-type':'130px','col-cal':'130px','col-date':'105px','col-src':'140px',
+        'col-price':'90px','col-tags':'80px','col-status':'80px'
+    };
+
+    // Restore saved widths
+    try {
+        var saved = JSON.parse(localStorage.getItem(STORE) || '{}');
+        colIds.forEach(function (id) {
+            var col = document.getElementById(id);
+            if (col && saved[id]) col.style.width = saved[id];
+        });
+    } catch(e) {}
+
+    function saveWidths() {
+        var widths = {};
+        colIds.forEach(function (id) {
+            var col = document.getElementById(id);
+            if (col) widths[id] = col.style.width;
+        });
+        try { localStorage.setItem(STORE, JSON.stringify(widths)); } catch(e) {}
+    }
+
+    var ths = table.querySelectorAll('thead th');
+    ths.forEach(function (th, i) {
+        if (i >= colIds.length) return;
+        var colId = colIds[i];
+
+        // Resize handle
+        var handle = document.createElement('div');
+        handle.style.cssText = 'position:absolute;right:0;top:0;bottom:0;width:6px;' +
+            'cursor:col-resize;user-select:none;z-index:2;background:transparent;';
+        handle.title = 'Drag to resize  *  Double-click to reset';
+
+        handle.addEventListener('mousedown', function (e) {
+            e.preventDefault();
+            var col = document.getElementById(colId);
+            var startX = e.pageX;
+            var startW = col ? col.offsetWidth : th.offsetWidth;
+            document.body.style.cursor = 'col-resize';
+            function onMove(e) {
+                var w = Math.max(40, startW + e.pageX - startX);
+                if (col) col.style.width = w + 'px';
+            }
+            function onUp() {
+                document.body.style.cursor = '';
+                saveWidths();
+                document.removeEventListener('mousemove', onMove);
+                document.removeEventListener('mouseup', onUp);
+            }
+            document.addEventListener('mousemove', onMove);
+            document.addEventListener('mouseup', onUp);
+        });
+
+        handle.addEventListener('dblclick', function () {
+            var col = document.getElementById(colId);
+            if (col) col.style.width = defaults[colId] || '100px';
+            saveWidths();
+        });
+
+        th.appendChild(handle);
+    });
+})();
+// -- Column visibility ---------------------------------------------------------
+var COL_INDICES = {'col-photo':0,'col-num':1,'col-mfg':2,'col-serial':3,'col-type':4,'col-cal':5,'col-date':6,'col-src':7,'col-price':8,'col-tags':9,'col-status':10};
+var COL_KEY = 'crvault_col_visibility';
+
+function applyColVisibility(colId, visible) {
+    var idx = COL_INDICES[colId];
+    if (idx === undefined) return;
+    var table = document.getElementById('firearms-table');
+    if (!table) return;
+    var col = document.getElementById(colId);
+    if (col) col.style.display = visible ? '' : 'none';
+    var ths = table.querySelectorAll('thead tr th');
+    if (ths[idx]) ths[idx].style.display = visible ? '' : 'none';
+    table.querySelectorAll('tbody tr').forEach(function(row) {
+        var tds = row.querySelectorAll('td');
+        if (tds[idx]) tds[idx].style.display = visible ? '' : 'none';
+    });
+}
+function toggleCol(cb) {
+    var colId = cb.getAttribute('data-col');
+    applyColVisibility(colId, cb.checked);
+    var saved = getSavedCols();
+    saved[colId] = cb.checked;
+    localStorage.setItem(COL_KEY, JSON.stringify(saved));
+}
+function getSavedCols() {
+    try { return JSON.parse(localStorage.getItem(COL_KEY) || '{}'); } catch(e) { return {}; }
+}
+function setAllCols(visible) {
+    var saved = {};
+    document.querySelectorAll('#col-menu input[type=checkbox]').forEach(function(cb) {
+        cb.checked = visible;
+        applyColVisibility(cb.getAttribute('data-col'), visible);
+        saved[cb.getAttribute('data-col')] = visible;
+    });
+    localStorage.setItem(COL_KEY, JSON.stringify(saved));
+}
+function toggleColMenu() {
+    var menu = document.getElementById('col-menu');
+    if (menu) menu.style.display = menu.style.display === 'none' ? 'block' : 'none';
+}
+document.addEventListener('click', function(e) {
+    var btn = document.getElementById('col-toggle-btn');
+    var menu = document.getElementById('col-menu');
+    if (menu && btn && !btn.contains(e.target) && !menu.contains(e.target))
+        menu.style.display = 'none';
+});
+(function() {
+    var saved = getSavedCols();
+    document.querySelectorAll('#col-menu input[type=checkbox]').forEach(function(cb) {
+        var colId = cb.getAttribute('data-col');
+        if (saved.hasOwnProperty(colId)) {
+            cb.checked = saved[colId];
+            applyColVisibility(colId, saved[colId]);
+        }
+    });
+})();
+
+</script>
+{% endblock %}

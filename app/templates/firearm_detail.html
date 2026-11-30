@@ -1,0 +1,314 @@
+{% extends "base.html" %}
+{% block title %}{{ firearm.manufacturer }} {{ firearm.model }}{% endblock %}
+{% block page_title %}{{ firearm.manufacturer }} {{ firearm.model }}{% endblock %}
+{% block topbar_actions %}
+    <a href="/firearms/{{ firearm.id }}/summary" target="_blank" class="btn btn-secondary"
+       title="Generate PDF summary of this firearm">&#128196;<span class="btn-label"> PDF Summary</span></a>
+    <a href="/firearms/{{ firearm.id }}/edit" class="btn btn-secondary" title="Edit">&#9999;<span class="btn-label"> Edit</span></a>
+    <form method="post" action="/firearms/{{ firearm.id }}/delete"
+          onsubmit="return confirm('Permanently delete {{ firearm.manufacturer }} {{ firearm.model }} ({{ firearm.serial_number }}) and all its attachments? This cannot be undone.')">
+        <button type="submit" class="btn btn-danger" title="Delete">&#128465;<span class="btn-label"> Delete</span></button>
+    </form>
+    <a href="/firearms" class="btn btn-secondary" title="Back to list">&#8592;<span class="btn-label"> Back</span></a>
+{% endblock %}
+
+{% block content %}
+
+{# Tags row #}
+<div style="display: flex; gap: 8px; margin-bottom: 20px; align-items: center;">
+    <span class="mono text-accent" style="font-size: 20px; font-weight: 700;">{{ firearm.item_number }}</span>
+    {% if firearm.is_active %}
+        <span class="badge badge-active">Active</span>
+    {% else %}
+        <span class="badge badge-disposed">Disposed</span>
+    {% endif %}
+    {% if firearm.is_nfa %}<span class="badge badge-nfa">NFA</span>{% endif %}
+    {% if firearm.is_curio_relic %}<span class="badge badge-cr">C&amp;R</span>{% endif %}
+</div>
+
+{# ATF Required Fields #}
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom: 16px;">ATF Required Information</div>
+    <div class="detail-grid">
+        <div class="detail-item">
+            <label>Manufacturer</label>
+            <div class="value">{{ firearm.manufacturer }}</div>
+        </div>
+        {% if firearm.importer %}
+        <div class="detail-item">
+            <label>Importer</label>
+            <div class="value">{{ firearm.importer }}</div>
+        </div>
+        {% endif %}
+        <div class="detail-item">
+            <label>Model</label>
+            <div class="value">{{ firearm.model }}</div>
+        </div>
+        <div class="detail-item">
+            <label>Serial Number</label>
+            <div class="value mono">{{ firearm.serial_number }}</div>
+        </div>
+        <div class="detail-item">
+            <label>Type</label>
+            <div class="value">{{ firearm.firearm_type.value }}</div>
+        </div>
+        <div class="detail-item">
+            <label>Caliber / Gauge</label>
+            <div class="value">{{ firearm.caliber_gauge }}</div>
+        </div>
+        <div class="detail-item">
+            <label>Date Acquired</label>
+            <div class="value">{{ firearm.date_acquired.strftime('%B %d, %Y') if firearm.date_acquired else '—' }}</div>
+        </div>
+        <div class="detail-item">
+            <label>Acquisition Type</label>
+            <div class="value">{{ firearm.acquisition_type.value if firearm.acquisition_type else '—' }}</div>
+        </div>
+        <div class="detail-item">
+            <label>Acquired From</label>
+            <div class="value">
+                {% if firearm.acquired_from_ffl %}
+                    <a href="/ffls/{{ firearm.acquired_from_ffl.id }}" class="text-accent">{{ firearm.acquired_from_ffl.business_name }}</a>
+                    <br><span class="text-muted" style="font-size: 11px;">FFL: {{ firearm.acquired_from_ffl.ffl_number }}</span>
+                {% elif firearm.acquired_from_individual %}
+                    <a href="/individuals/{{ firearm.acquired_from_individual.id }}" class="text-accent">
+                        {{ firearm.acquired_from_individual.first_name }} {{ firearm.acquired_from_individual.last_name }}
+                    </a>
+                {% else %}
+                    {{ firearm.acquired_from_name or '—' }}
+                {% endif %}
+            </div>
+        </div>
+        {% if firearm.acquired_from_address %}
+        <div class="detail-item">
+            <label>Acquired From Address</label>
+            <div class="value">{{ firearm.acquired_from_address }}</div>
+        </div>
+        {% endif %}
+    </div>
+
+    {% if firearm.date_disposed %}
+    <hr class="divider">
+    <div class="card-title" style="margin-bottom: 14px; color: var(--danger);">Disposition</div>
+    <div class="detail-grid">
+        <div class="detail-item">
+            <label>Date Disposed</label>
+            <div class="value">{{ firearm.date_disposed.strftime('%B %d, %Y') }}</div>
+        </div>
+        <div class="detail-item">
+            <label>Disposition Type</label>
+            <div class="value">{{ firearm.disposition_type.value if firearm.disposition_type else '—' }}</div>
+        </div>
+        <div class="detail-item">
+            <label>Disposed To</label>
+            <div class="value">
+                {% if firearm.disposed_to_ffl %}
+                    <a href="/ffls/{{ firearm.disposed_to_ffl.id }}" class="text-accent">{{ firearm.disposed_to_ffl.business_name }}</a>
+                {% elif firearm.disposed_to_individual %}
+                    <a href="/individuals/{{ firearm.disposed_to_individual.id }}" class="text-accent">
+                        {{ firearm.disposed_to_individual.first_name }} {{ firearm.disposed_to_individual.last_name }}
+                    </a>
+                {% else %}
+                    {{ firearm.disposed_to_name or '—' }}
+                {% endif %}
+            </div>
+        </div>
+        {% if firearm.disposition_price %}
+        <div class="detail-item">
+            <label>Disposition Price</label>
+            <div class="value">${{ '{:,.2f}'.format(firearm.disposition_price) }}</div>
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+
+{# Physical Details #}
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom: 16px;">Physical Details</div>
+    <div class="detail-grid">
+        {% if firearm.country_of_manufacture %}
+        <div class="detail-item"><label>Country of Manufacture</label><div class="value">{{ firearm.country_of_manufacture }}</div></div>
+        {% endif %}
+        {% if firearm.year_of_manufacture %}
+        <div class="detail-item"><label>Year of Manufacture</label><div class="value">{{ firearm.year_of_manufacture }}</div></div>
+        {% endif %}
+        {% if firearm.barrel_length %}
+        <div class="detail-item"><label>Barrel Length</label><div class="value">{{ firearm.barrel_length }}"</div></div>
+        {% endif %}
+        {% if firearm.overall_length %}
+        <div class="detail-item"><label>Overall Length</label><div class="value">{{ firearm.overall_length }}"</div></div>
+        {% endif %}
+        {% if firearm.action %}
+        <div class="detail-item"><label>Action</label><div class="value">{{ firearm.action }}</div></div>
+        {% endif %}
+        {% if firearm.finish %}
+        <div class="detail-item"><label>Finish</label><div class="value">{{ firearm.finish }}</div></div>
+        {% endif %}
+        {% if firearm.stock_grip %}
+        <div class="detail-item"><label>Stock / Grip</label><div class="value">{{ firearm.stock_grip }}</div></div>
+        {% endif %}
+        {% if firearm.capacity %}
+        <div class="detail-item"><label>Capacity</label><div class="value">{{ firearm.capacity }}</div></div>
+        {% endif %}
+        {% if firearm.condition %}
+        <div class="detail-item"><label>Condition</label><div class="value">{{ firearm.condition }}</div></div>
+        {% endif %}
+        {% if firearm.location %}
+        <div class="detail-item"><label>Storage Location</label><div class="value">{{ firearm.location }}</div></div>
+        {% endif %}
+    </div>
+    {% if firearm.condition_notes %}
+    <div style="margin-top: 12px;">
+        <label>Condition Notes</label>
+        <div class="value" style="margin-top: 4px; color: var(--text);">{{ firearm.condition_notes }}</div>
+    </div>
+    {% endif %}
+</div>
+
+{# Value & NFA #}
+<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px;">
+    <div class="card">
+        <div class="card-title" style="margin-bottom: 14px;">Valuation</div>
+        <div class="detail-grid" style="grid-template-columns: 1fr 1fr;">
+            <div class="detail-item">
+                <label>Acquisition Price</label>
+                <div class="value">{{ '${:,.2f}'.format(firearm.acquisition_price) if firearm.acquisition_price else '—' }}</div>
+            </div>
+            <div class="detail-item">
+                <label>Current Value</label>
+                <div class="value">{{ '${:,.2f}'.format(firearm.current_value) if firearm.current_value else '—' }}</div>
+            </div>
+            {% if firearm.last_valued_date %}
+            <div class="detail-item">
+                <label>Last Valued</label>
+                <div class="value">{{ firearm.last_valued_date.strftime('%m/%d/%Y') }}</div>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    {% if firearm.is_nfa %}
+    <div class="card">
+        <div class="card-title" style="margin-bottom: 14px;">NFA Details</div>
+        <div class="detail-grid" style="grid-template-columns: 1fr 1fr;">
+            {% if firearm.nfa_transfer_type %}
+            <div class="detail-item"><label>Transfer Type</label><div class="value">{{ firearm.nfa_transfer_type }}</div></div>
+            {% endif %}
+            {% if firearm.tax_stamp_date %}
+            <div class="detail-item"><label>Tax Stamp Date</label><div class="value">{{ firearm.tax_stamp_date.strftime('%m/%d/%Y') }}</div></div>
+            {% endif %}
+            {% if firearm.tax_stamp_amount %}
+            <div class="detail-item"><label>Tax Stamp Amount</label><div class="value">${{ '{:,.2f}'.format(firearm.tax_stamp_amount) }}</div></div>
+            {% endif %}
+            {% if firearm.trust_name %}
+            <div class="detail-item"><label>Trust / Entity</label><div class="value">{{ firearm.trust_name }}</div></div>
+            {% endif %}
+        </div>
+    </div>
+    {% elif firearm.is_curio_relic %}
+    <div class="card">
+        <div class="card-title" style="margin-bottom: 14px;">C&amp;R Details</div>
+        {% if firearm.cr_eligibility_note %}
+        <div class="detail-item"><label>C&amp;R Eligibility</label><div class="value" style="margin-top: 4px;">{{ firearm.cr_eligibility_note }}</div></div>
+        {% else %}
+        <p class="text-muted">No C&amp;R notes recorded.</p>
+        {% endif %}
+    </div>
+    {% endif %}
+</div>
+
+{% if firearm.listing_url %}
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom:10px;">Listing / Reference URL</div>
+    <a href="{{ firearm.listing_url }}" target="_blank" rel="noopener"
+       style="color:var(--accent); word-break:break-all; font-size:13px;">
+        {{ firearm.listing_url }}
+    </a>
+</div>
+{% endif %}
+
+{% if firearm.notes %}
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom: 10px;">Notes</div>
+    <div style="white-space: pre-wrap; font-size: 13px; color: var(--text);">{{ firearm.notes }}</div>
+</div>
+{% endif %}
+
+{# Attachments #}
+<div class="card">
+    <div class="card-header">
+        <div class="card-title">Attachments</div>
+    </div>
+    {% if firearm.attachments %}
+    <div class="file-list mb-16">
+        {% for att in firearm.attachments %}
+        <div class="file-item" style="align-items:flex-start; gap:12px;">
+            {% if att.mime_type and att.mime_type.startswith('image/') %}
+            <a href="/attachments/{{ att.id }}" target="_blank" style="flex-shrink:0; position:relative;">
+                <img src="/attachments/{{ att.id }}"
+                     style="width:80px;height:60px;object-fit:cover;border-radius:3px;border:2px solid {% if att.is_primary %}var(--accent){% else %}var(--border){% endif %};"
+                     alt="{{ att.original_filename }}">
+                {% if att.is_primary %}
+                <span style="position:absolute;top:2px;left:2px;font-size:13px;line-height:1;" title="Primary image">⭐</span>
+                {% endif %}
+            </a>
+            {% else %}
+            <div style="width:80px;height:60px;flex-shrink:0;background:var(--surface2);border:1px solid var(--border);border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:22px;">
+                📄
+            </div>
+            {% endif %}
+            <div style="flex:1; min-width:0;">
+                <div class="file-name">
+                    <a href="/attachments/{{ att.id }}" class="text-accent" target="_blank">{{ att.original_filename }}</a>
+                    {% if att.is_primary %}<span class="badge badge-active" style="font-size:9px; margin-left:6px;">Primary</span>{% endif %}
+                    {% if att.description %}<span class="text-muted" style="font-size:11px;"> — {{ att.description }}</span>{% endif %}
+                </div>
+                <div class="file-meta">
+                    {{ att.mime_type }} &bull;
+                    {{ '{:,.0f}'.format(att.file_size / 1024) }} KB &bull;
+                    {{ att.uploaded_at.strftime('%m/%d/%Y') }}
+                </div>
+                <form method="post" action="/attachments/{{ att.id }}/description"
+                      style="display:flex; gap:6px; margin-top:5px; align-items:center;">
+                    <input type="text" name="description" value="{{ att.description or '' }}"
+                           placeholder="Add description…"
+                           style="font-size:11px; padding:4px 8px; height:auto;">
+                    <button type="submit" class="btn btn-secondary btn-sm" style="white-space:nowrap;">Save</button>
+                </form>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px; flex-shrink:0;">
+                {% if att.mime_type and att.mime_type.startswith('image/') and not att.is_primary %}
+                <form method="post" action="/attachments/{{ att.id }}/set-primary">
+                    <button type="submit" class="btn btn-secondary btn-sm" style="width:100%;" title="Use as primary image">⭐ Set Primary</button>
+                </form>
+                {% endif %}
+                <a href="/attachments/{{ att.id }}/download"
+                   class="btn btn-secondary btn-sm" title="Download">⬇ Download</a>
+                <form method="post" action="/attachments/{{ att.id }}/delete" onsubmit="return confirm('Delete this file?')">
+                    <button type="submit" class="btn btn-danger btn-sm" style="width:100%;">✕ Delete</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+
+    <form method="post" action="/firearms/{{ firearm.id }}/upload" enctype="multipart/form-data">
+        <div class="form-grid" style="grid-template-columns: 1fr 1fr auto;">
+            <div class="form-group">
+                <label>File</label>
+                <input type="file" name="files" accept=".jpg,.jpeg,.png,.gif,.webp,.pdf,.txt,.doc,.docx" multiple required>
+            </div>
+            <div class="form-group">
+                <label>Description (optional)</label>
+                <input type="text" name="description" placeholder="e.g. Factory box, receipt, photo…">
+            </div>
+            <div class="form-group" style="justify-content: flex-end;">
+                <label>&nbsp;</label>
+                <button type="submit" class="btn btn-primary">Upload</button>
+            </div>
+        </div>
+    </form>
+</div>
+{% endblock %}

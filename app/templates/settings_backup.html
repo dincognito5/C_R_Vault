@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}Backup & Restore{% endblock %}
+{% block page_title %}Backup &amp; Restore{% endblock %}
+{% block topbar_actions %}
+    <a href="/settings" class="btn btn-secondary">← Settings</a>
+{% endblock %}
+{% block content %}
+
+{% if msg %}
+<div class="alert alert-success">{{ msg }}</div>
+{% endif %}
+{% if error %}
+<div class="alert alert-error">{{ error }}</div>
+{% endif %}
+
+{# ── Export ── #}
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom:10px;">Export / Download</div>
+    <p class="text-muted" style="font-size:13px; line-height:1.6; margin-bottom:16px;">
+        Download a backup of your data. Store backups off-device (external drive, cloud storage).
+    </p>
+    <div style="display:flex; gap:12px; flex-wrap:wrap;">
+        <a href="/settings/backup/database" class="btn btn-primary">
+            🗄 Database Only (.sql)
+        </a>
+        <a href="/settings/backup/full" class="btn btn-secondary">
+            📦 Full Backup — Database + Files (.zip)
+        </a>
+    </div>
+</div>
+
+{# ── Restore ── #}
+<div style="display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:20px;">
+
+    <div class="card">
+        <div class="card-title" style="margin-bottom:6px; color:var(--danger);">
+            ⚠ Restore Database Only
+        </div>
+        <p class="text-muted" style="font-size:13px; line-height:1.6; margin-bottom:14px;">
+            Upload a <code>.sql</code> file to restore the database.
+            <strong style="color:var(--danger);">Overwrites all current data.</strong>
+            Uploaded files (photos, PDFs) are not affected.
+        </p>
+        <form method="post" action="/settings/backup/restore"
+              enctype="multipart/form-data"
+              onsubmit="return document.getElementById('db-confirm').value === 'RESTORE'
+                        || (alert('Type RESTORE to confirm.'), false)">
+            <div class="form-grid" style="grid-template-columns:1fr;">
+                <div class="form-group">
+                    <label>SQL Backup File (.sql)</label>
+                    <input type="file" name="sql_file" accept=".sql" required>
+                </div>
+                <div class="form-group">
+                    <label>Type RESTORE to confirm</label>
+                    <input type="text" name="confirm" id="db-confirm"
+                           placeholder="RESTORE" autocomplete="off"
+                           style="font-family:'IBM Plex Mono',monospace;">
+                </div>
+            </div>
+            <div style="margin-top:14px;">
+                <button type="submit" class="btn btn-danger">⚠ Restore Database</button>
+            </div>
+        </form>
+    </div>
+
+    <div class="card">
+        <div class="card-title" style="margin-bottom:6px; color:var(--danger);">
+            ⚠ Restore Full Backup
+        </div>
+        <p class="text-muted" style="font-size:13px; line-height:1.6; margin-bottom:14px;">
+            Upload a <code>.zip</code> full backup to restore both the database and all
+            uploaded files (photos, PDFs, scans).
+            <strong style="color:var(--danger);">Overwrites all current data and files.</strong>
+        </p>
+        <form method="post" action="/settings/backup/restore-full"
+              enctype="multipart/form-data"
+              onsubmit="return document.getElementById('full-confirm').value === 'RESTORE'
+                        || (alert('Type RESTORE to confirm.'), false)">
+            <div class="form-grid" style="grid-template-columns:1fr;">
+                <div class="form-group">
+                    <label>Full Backup File (.zip)</label>
+                    <input type="file" name="zip_file" accept=".zip" required>
+                </div>
+                <div class="form-group">
+                    <label>Type RESTORE to confirm</label>
+                    <input type="text" name="confirm" id="full-confirm"
+                           placeholder="RESTORE" autocomplete="off"
+                           style="font-family:'IBM Plex Mono',monospace;">
+                </div>
+            </div>
+            <div style="margin-top:14px;">
+                <button type="submit" class="btn btn-danger">⚠ Restore Full Backup</button>
+            </div>
+        </form>
+    </div>
+
+</div>
+
+<div class="card">
+    <div class="card-title" style="margin-bottom:10px;">Backup Notes</div>
+    <ul style="font-size:13px; color:var(--muted); line-height:2; padding-left:20px;">
+        <li>Database backups contain all inventory records, users, FFLs, and individuals.</li>
+        <li>Full backups (<code>.zip</code>) also include all uploaded photos, PDFs, and scans.</li>
+        <li>A restore runs in the background — you will be redirected to the main page automatically.</li>
+        <li>Always download a fresh backup before restoring.</li>
+        <li>After a restore, if you are logged out, log back in with your previous credentials.</li>
+    </ul>
+</div>
+
+
+<div class="card mb-24" style="border-color: var(--muted);">
+    <div class="card-title" style="margin-bottom:10px;">Apply SQL Patch</div>
+    <p class="text-muted" style="font-size:13px; line-height:1.6; margin-bottom:14px;">
+        Run a plain <code>.sql</code> file directly against the database — useful for
+        targeted updates, value corrections, or one-off migrations.
+        Unlike a full restore, this <strong>does not wipe existing data</strong>.
+        The file is run with <code>ON_ERROR_STOP=1</code> so any error halts execution
+        and the transaction is rolled back.
+    </p>
+    <form method="post" action="/settings/backup/patch" enctype="multipart/form-data">
+        <div class="form-grid" style="grid-template-columns: 1fr 1fr; gap:14px; margin-bottom:14px;">
+            <div class="form-group">
+                <label>SQL Patch File</label>
+                <input type="file" name="patch_file" accept=".sql" required>
+            </div>
+            <div class="form-group">
+                <label>Confirmation — type PATCH to proceed</label>
+                <input type="text" name="confirm" placeholder="PATCH"
+                       autocomplete="off" style="font-family: monospace;">
+            </div>
+        </div>
+        <button type="submit" class="btn btn-secondary"
+                onclick="return confirm('Apply this SQL patch to the database?');">
+            ⚡ Apply Patch
+        </button>
+    </form>
+</div>
+
+{% endblock %}

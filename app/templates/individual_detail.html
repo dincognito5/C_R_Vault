@@ -1,0 +1,122 @@
+{% extends "base.html" %}
+{% block title %}{{ individual.first_name }} {{ individual.last_name }}
+{% endblock %}
+{% block page_title %}{{ individual.first_name }} {{ individual.last_name }}
+{% endblock %}
+{% block topbar_actions %}
+    <a href="/individuals/{{ individual.id }}/edit" class="btn btn-secondary" title="Edit">&#9999;<span class="btn-label"> Edit</span></a>
+    <form method="post" action="/individuals/{{ individual.id }}/delete"
+          onsubmit="return confirm('Permanently delete {{ individual.first_name }} {{ individual.last_name }} and all their attachments? This cannot be undone.')">
+        <button type="submit" class="btn btn-danger" title="Delete">&#128465;<span class="btn-label"> Delete</span></button>
+    </form>
+    <a href="/individuals" class="btn btn-secondary" title="Back to list">&#8592;<span class="btn-label"> Back</span></a>
+
+{% endblock %}
+{% block content %}
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom:16px;">Personal Information</div>
+    <div class="detail-grid">
+        <div class="detail-item"><label>Full Name</label><div class="value">{{ individual.first_name }} {% if individual.middle_name %}{{ individual.middle_name }} {% endif %}{{ individual.last_name }}</div></div>
+        <div class="detail-item"><label>Date of Birth</label><div class="value">{{ individual.date_of_birth.strftime('%m/%d/%Y') if individual.date_of_birth else '—' }}</div></div>
+        <div class="detail-item"><label>Phone</label><div class="value">{{ individual.phone | phone or '—' }}</div></div>
+        <div class="detail-item"><label>Email</label><div class="value">{{ individual.email or '—' }}</div></div>
+        <div class="detail-item"><label>Address</label>
+            <div class="value">
+                {{ individual.address_line1 or '' }}<br>
+                {% if individual.address_line2 %}{{ individual.address_line2 }}<br>{% endif %}
+                {{ individual.city or '' }}{% if individual.city and individual.state %}, {% endif %}{{ individual.state or '' }} {{ individual.zip_code or '' }}
+            </div>
+        </div>
+        <div class="detail-item"><label>Driver's License #</label><div class="value mono">{{ individual.dl_number or '—' }}{% if individual.dl_state %} ({{ individual.dl_state }}){% endif %}</div></div>
+        <div class="detail-item"><label>DL Expiration</label><div class="value">{{ individual.dl_expiration.strftime('%m/%d/%Y') if individual.dl_expiration else '—' }}</div></div>
+    </div>
+    {% if individual.notes %}<div style="margin-top:12px;"><label>Notes</label><div class="value" style="margin-top:4px;">{{ individual.notes }}</div></div>{% endif %}
+</div>
+
+
+
+<div class="card" style="margin-top:20px;">
+    <div class="card-title" style="margin-bottom:14px;">Associated Firearms</div>
+    {% if associated_firearms %}
+    <table>
+        <thead>
+            <tr>
+                <th style="width:55px;">#</th>
+                <th>Manufacturer / Model</th>
+                <th>Serial Number</th>
+                <th>Caliber</th>
+                <th>Role</th>
+                <th style="width:90px;"></th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for f in associated_firearms %}
+            <tr>
+                <td class="mono">{{ f.item_number }}</td>
+                <td>{{ f.manufacturer }} {{ f.model }}</td>
+                <td class="mono">{{ f.serial_number }}</td>
+                <td>{{ f.caliber_gauge }}</td>
+                <td class="text-muted" style="font-size:12px;">
+                    {% if f.acquired_from_individual_id == individual.id %}Acquired{% endif %}
+                    {% if f.acquired_from_individual_id == individual.id and f.disposed_to_individual_id == individual.id %} / {% endif %}
+                    {% if f.disposed_to_individual_id == individual.id %}Disposed{% endif %}
+                </td>
+                <td><a href="/firearms/{{ f.id }}" class="btn btn-secondary btn-sm">View</a></td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="text-muted" style="font-size:13px;">No firearms are associated with this record.</p>
+    {% endif %}
+</div>
+
+<div class="card">
+    <div class="card-title" style="margin-bottom:14px;">Attachments (Driver's License scan, etc.)</div>
+    {% if individual.attachments %}
+    <div class="file-list mb-16">
+        {% for att in individual.attachments %}
+        <div class="file-item">
+            {% if att.mime_type and att.mime_type.startswith('image/') %}
+            <a href="/attachments/{{ att.id }}" target="_blank" style="flex-shrink:0;">
+                <img src="/attachments/{{ att.id }}"
+                     style="width:60px;height:48px;object-fit:cover;border-radius:3px;border:1px solid var(--border);"
+                     alt="{{ att.original_filename }}">
+            </a>
+            {% else %}
+            <div style="width:60px;height:48px;flex-shrink:0;background:var(--surface2);border:1px solid var(--border);border-radius:3px;display:flex;align-items:center;justify-content:center;font-size:20px;">
+                📄
+            </div>
+            {% endif %}
+            <div style="flex:1; min-width:0;">
+                <div class="file-name"><a href="/attachments/{{ att.id }}" class="text-accent" target="_blank">{{ att.original_filename }}</a>{% if att.description %}<span class="text-muted" style="font-size:11px;"> — {{ att.description }}</span>{% endif %}</div>
+                <div class="file-meta">{{ att.mime_type }} &bull; {{ '{:,.0f}'.format(att.file_size / 1024) }} KB</div>
+                <form method="post" action="/attachments/{{ att.id }}/description"
+                      style="display:flex; gap:6px; margin-top:5px; align-items:center;">
+                    <input type="text" name="description" value="{{ att.description or '' }}"
+                           placeholder="Add description…"
+                           style="font-size:11px; padding:4px 8px; height:auto;">
+                    <button type="submit" class="btn btn-secondary btn-sm" style="white-space:nowrap;">Save</button>
+                </form>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px; flex-shrink:0;">
+                <a href="/attachments/{{ att.id }}/download"
+                   class="btn btn-secondary btn-sm" title="Download">⬇ Download</a>
+                <form method="post" action="/attachments/{{ att.id }}/delete" onsubmit="return confirm('Delete?')">
+                    <button type="submit" class="btn btn-danger btn-sm" style="width:100%;">✕ Delete</button>
+                </form>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endif %}
+    <form method="post" action="/individuals/{{ individual.id }}/upload" enctype="multipart/form-data">
+        <div class="form-grid" style="grid-template-columns: 1fr 1fr auto;">
+            <div class="form-group"><label>File</label><input type="file" name="files" multiple required></div>
+            <div class="form-group" style="justify-content:flex-end;"><label>&nbsp;</label><button type="submit" class="btn btn-primary">Upload</button></div>
+        </div>
+    </form>
+</div>
+
+
+{% endblock %}

@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}User Profile{% endblock %}
+{% block page_title %}User Profile{% endblock %}
+{% block topbar_actions %}
+    <a href="/settings" class="btn btn-secondary">← Settings</a>
+{% endblock %}
+{% block content %}
+
+{% if saved %}
+<div class="alert alert-success">Profile saved successfully.</div>
+{% endif %}
+{% if error is defined and error %}
+<div class="alert alert-error">{{ error }}</div>
+{% endif %}
+
+{% set states = ['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'] %}
+
+<form method="post" action="/settings/profile">
+    <div class="form-section">
+        <div class="form-section-title">Profile</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Display Name</label>
+                <input type="text" name="full_name" value="{{ user.full_name or '' }}" placeholder="Your full name">
+            </div>
+            <div class="form-group">
+                <label>Username</label>
+                <input type="text" value="{{ user.username }}" disabled style="opacity:0.5;">
+            </div>
+            <div class="form-group">
+                <label>C&amp;R / FFL License Number</label>
+                <input type="text" name="ffl_number" value="{{ user.ffl_number or '' }}"
+                       placeholder="e.g. 3-45-678-03-9A-01234">
+            </div>
+            <div class="form-group">
+                <label>License Expiration</label>
+                <input type="date" name="license_expiration"
+                       value="{{ user.license_expiration.isoformat() if user.license_expiration else '' }}">
+            </div>
+            <div class="form-group">
+                <label>Phone</label>
+                <input type="tel" name="phone" value="{{ user.phone or '' }}" placeholder="e.g. (555) 123-4567">
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div class="form-section-title">Address</div>
+        <p class="text-muted" style="font-size:12px; margin-bottom:12px;">
+            Used in report headers (A&amp;D record, insurance valuation).
+        </p>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Address Line 1</label>
+                <input type="text" name="address_line1" value="{{ user.address_line1 or '' }}"
+                       placeholder="Street address">
+            </div>
+            <div class="form-group">
+                <label>Address Line 2</label>
+                <input type="text" name="address_line2" value="{{ user.address_line2 or '' }}"
+                       placeholder="Apt, suite, etc.">
+            </div>
+            <div class="form-group">
+                <label>City</label>
+                <input type="text" name="city" value="{{ user.city or '' }}">
+            </div>
+            <div class="form-group">
+                <label>State</label>
+                <select name="state">
+                    <option value="">— Select —</option>
+                    {% for s in states %}
+                    <option value="{{ s }}" {% if user.state == s %}selected{% endif %}>{{ s }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>ZIP Code</label>
+                <input type="text" name="zip_code" value="{{ user.zip_code or '' }}">
+            </div>
+        </div>
+    </div>
+
+    <div class="form-section">
+        <div class="form-section-title">Change Password</div>
+        <div class="form-grid">
+            <div class="form-group">
+                <label>New Password</label>
+                <input type="password" name="new_password" autocomplete="new-password"
+                       placeholder="Leave blank to keep current">
+            </div>
+            <div class="form-group">
+                <label>Confirm New Password</label>
+                <input type="password" name="confirm_password" autocomplete="new-password">
+            </div>
+        </div>
+    </div>
+
+    <button type="submit" class="btn btn-primary">Save Profile</button>
+</form>
+
+{% if user.license_history %}
+<div class="card" style="margin-top:24px;">
+    <div class="card-title" style="margin-bottom:6px;">License History</div>
+    <p class="text-muted" style="font-size:12px; margin-bottom:12px;">
+        Previous C&amp;R / FFL license numbers and expiration dates, recorded automatically
+        when your license number or expiration changed. Current number:
+        <span class="mono">{{ user.ffl_number or '-' }}</span>.
+    </p>
+    <div class="table-wrap" style="overflow-x:auto;">
+        <table>
+            <thead>
+                <tr>
+                    <th>Previous License Number</th>
+                    <th>Previous Expiration</th>
+                    <th>Recorded</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for h in user.license_history %}
+                <tr>
+                    <td class="mono" style="font-size:13px;">{{ h.old_ffl_number or '-' }}</td>
+                    <td style="font-size:13px;">{{ h.old_expiration_date.strftime('%m/%d/%Y') if h.old_expiration_date else '-' }}</td>
+                    <td style="font-size:13px;">{{ h.changed_at.strftime('%m/%d/%Y') if h.changed_at else '-' }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
