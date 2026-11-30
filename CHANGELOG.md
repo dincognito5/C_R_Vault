@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.7.6] - 2026-11-30
+
+### Security
+- **Uvicorn no longer interprets proxy headers.** By default Uvicorn trusts
+  `X-Forwarded-For` on connections from `127.0.0.1` and rewrites the client
+  address before the app sees it. Normal traffic (arriving through Docker's
+  port mapping) was not affected, but anything connecting from inside the
+  container could choose the IP recorded in the audit log and used for the
+  login lockout. Found while testing 1.7.4 on a live instance. The container
+  now starts Uvicorn with `--no-proxy-headers`, so the app's
+  `TRUSTED_PROXIES` check is the only place proxy headers are honored.
+
+---
+
 ## [1.7.5] - 2026-11-30
 
 ### Added

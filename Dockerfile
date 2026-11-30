@@ -18,14 +18,17 @@ RUN mkdir -p /app/uploads app/static/uploads
 
 EXPOSE 8000
 
-# Uses SSL cert if present in ssl/, otherwise plain HTTP
+# Uses SSL cert if present in ssl/, otherwise plain HTTP.
+# --no-proxy-headers: uvicorn would otherwise trust X-Forwarded-For from
+# 127.0.0.1 and rewrite the client address before the app sees it. Proxy
+# headers are handled only by the app, via TRUSTED_PROXIES (see app/main.py).
 CMD ["sh", "-c", \
   "if [ -f /app/ssl/localhost.crt ] && [ -f /app/ssl/localhost.key ]; then \
      uvicorn app.main:app --host 0.0.0.0 --port 8000 \
        --ssl-certfile /app/ssl/localhost.crt \
        --ssl-keyfile  /app/ssl/localhost.key \
-       --timeout-keep-alive 300; \
+       --timeout-keep-alive 300 --no-proxy-headers; \
    else \
      uvicorn app.main:app --host 0.0.0.0 --port 8000 \
-       --timeout-keep-alive 300; \
+       --timeout-keep-alive 300 --no-proxy-headers; \
    fi"]

@@ -1,7 +1,7 @@
 # C&R Vault
 
 **Self-Hosted Firearms Inventory System**  
-*Version 1.7.5*
+*Version 1.7.6*
 
 A self-hosted web application for firearms collectors, with a focus on
 Curios & Relics (C&R) FFL license holders. Provides ATF-compliant
