@@ -25,7 +25,10 @@ services:
     build: .
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      # Where the app is published on the host. Default "8000" = port 8000 on
+      # all interfaces. Set CRVAULT_PUBLISH in .env to change it, e.g.
+      # "127.0.0.1:8001" for a second (dev/test) instance on the same server.
+      - "${CRVAULT_PUBLISH:-8000}:8000"
     environment:
       DB_PASSWORD: ${DB_PASSWORD}
       DB_HOST: db

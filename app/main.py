@@ -159,7 +159,7 @@ def _contained_path(base: Path, relative: str) -> Optional[Path]:
         return None
     return resolved
 
-app = FastAPI(title="C&R Vault", version="1.7.4")
+app = FastAPI(title="C&R Vault", version="1.7.5")
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 

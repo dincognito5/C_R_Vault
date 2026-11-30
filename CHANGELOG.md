@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.7.5] - 2026-11-30
+
+### Added
+- **Configurable published address and port.** The new `CRVAULT_PUBLISH`
+  setting in `.env` controls where the web interface is published on the
+  host. The default (`8000`, all interfaces) is unchanged. A second instance
+  on the same server, such as a dev/test copy, can use e.g.
+  `CRVAULT_PUBLISH=127.0.0.1:8001` so it neither clashes with production nor
+  is reachable from the network.
+
+---
+
 ## [1.7.4] - 2026-11-30
 
 ### Security
