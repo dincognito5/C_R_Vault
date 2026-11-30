@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.7.3] - 2026-11-30
+
+### Changed
+- **License changed from CC BY-NC-SA 4.0 to the PolyForm Noncommercial
+  License 1.0.0.** Creative Commons advises against using its licenses for
+  software. PolyForm Noncommercial was written for software, keeps the same
+  intent (free for noncommercial use, sharing and modification; no commercial
+  use), and adds a patent license. Unlike CC BY-NC-SA, it has no share-alike
+  requirement.
+  - `LICENSE` now contains the full license text. It previously held only a
+    summary and a link.
+  - Copyright is now attributed to `dincognito5`; it previously named no
+    holder.
+  - Source file headers, `NOTICE`, and the README license section are updated.
+- Copies distributed before this release remain available under CC BY-NC-SA
+  4.0 to the people who received them.
+
+### Known issues
+- `CR_Vault_Setup_Guide.pdf` still refers to the old license until the guide
+  is regenerated.
+
+---
+
 ## [1.7.2] - 2026-11-30
 
 ### Security

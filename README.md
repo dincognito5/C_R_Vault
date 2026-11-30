@@ -1,7 +1,7 @@
 # C&R Vault
 
 **Self-Hosted Firearms Inventory System**  
-*Version 1.7.2*
+*Version 1.7.3*
 
 A self-hosted web application for firearms collectors, with a focus on
 Curios & Relics (C&R) FFL license holders. Provides ATF-compliant
@@ -54,17 +54,19 @@ compliance with all applicable federal, state, and local laws.
 
 ## License
 
-Copyright (C) 2026
+Copyright 2026 dincognito5
 
-Licensed under the **Creative Commons Attribution-NonCommercial-ShareAlike
-4.0 International License** (CC BY-NC-SA 4.0).
+Licensed under the **PolyForm Noncommercial License 1.0.0**. The
+[LICENSE](LICENSE) file contains the full terms, which are what govern; this
+section is only a summary.
 
-You are free to use, share, and modify this software for non-commercial
-purposes, provided you credit the original project and release any
-modifications under the same license.
+- **Allowed:** any noncommercial use, including personal and hobby use such
+  as managing your own collection, and use by charities, schools, public
+  research, public safety, and government organizations.
+- **You may** modify the software and share it, changed or not. Anyone you
+  give a copy to must also get the license terms (or their URL) and the
+  `Required Notice:` line at the top of [LICENSE](LICENSE).
+- **Not allowed:** commercial use, such as selling the software, charging
+  for access to it or for hosting it, or using it to run a business.
 
-**Commercial use is not permitted.** This includes selling the software,
-offering it as a paid service, or incorporating it into a commercial product.
-
-Full license text: [LICENSE](LICENSE)  
-Human-readable summary: https://creativecommons.org/licenses/by-nc-sa/4.0/
+https://polyformproject.org/licenses/noncommercial/1.0.0

@@ -11,9 +11,9 @@ Token flow:
     4. On each request, get_current_user() reads and validates the cookie
 """
 # C&R Vault — Self-Hosted Firearms Inventory System
-# Copyright (C) 2026
-# Licensed under CC BY-NC-SA 4.0 — see LICENSE file for details
-# https://creativecommons.org/licenses/by-nc-sa/4.0/
+# Copyright 2026 dincognito5
+# Licensed under the PolyForm Noncommercial License 1.0.0 — see LICENSE
+# https://polyformproject.org/licenses/noncommercial/1.0.0
 
 
 import os

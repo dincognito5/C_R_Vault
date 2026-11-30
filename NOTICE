@@ -1,5 +1,8 @@
 C&R Vault — Self-Hosted Firearms Inventory System
-Copyright (C) 2026
+Copyright 2026 dincognito5
+
+Licensed under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+https://polyformproject.org/licenses/noncommercial/1.0.0
 
 This software was developed as a personal project for managing a
 Curios & Relics (C&R) firearms collection in compliance with ATF
@@ -10,8 +13,8 @@ record-keeping requirements under 27 CFR 478.125.
 THIRD-PARTY COMPONENTS
 
 This software uses the following open-source components. Their licenses
-are separate from and do not affect the CC BY-NC-SA 4.0 license that
-governs C&R Vault itself.
+are separate from and do not affect the PolyForm Noncommercial license
+that governs C&R Vault itself.
 
   FastAPI          - MIT License        https://fastapi.tiangolo.com
   SQLAlchemy       - MIT License        https://www.sqlalchemy.org

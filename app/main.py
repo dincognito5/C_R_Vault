@@ -22,9 +22,9 @@ Security model:
     - Sort columns are whitelisted to prevent ORM attribute exposure
 """
 # C&R Vault — Self-Hosted Firearms Inventory System
-# Copyright (C) 2026
-# Licensed under CC BY-NC-SA 4.0 — see LICENSE file for details
-# https://creativecommons.org/licenses/by-nc-sa/4.0/
+# Copyright 2026 dincognito5
+# Licensed under the PolyForm Noncommercial License 1.0.0 — see LICENSE
+# https://polyformproject.org/licenses/noncommercial/1.0.0
 
 import asyncio
 import os
@@ -99,7 +99,7 @@ def _safe_upload_path(filename: str) -> Path:
         raise HTTPException(status_code=400, detail="Invalid file path")
     return path
 
-app = FastAPI(title="C&R Vault", version="1.7.2")
+app = FastAPI(title="C&R Vault", version="1.7.3")
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
