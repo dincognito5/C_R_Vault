@@ -18,6 +18,13 @@ both functions fall back to returning the raw HTML as bytes.
 
 Owner information (name, address, phone, FFL number) is pulled from
 the User record and printed in each report header.
+
+Security:
+    Every value taken from the database is HTML-escaped with _e() before it
+    is placed in report markup, so record text can never inject tags. PDFs
+    are rendered with _safe_url_fetcher, which only allows the data: URIs
+    used for embedded photos; WeasyPrint's default fetcher would otherwise
+    follow file:// and http(s):// references (local file disclosure / SSRF).
 """
 # C&R Vault — Self-Hosted Firearms Inventory System
 # Copyright 2026 dincognito5
@@ -31,13 +38,47 @@ from app.models import Firearm, User
 import io
 import os
 import base64
+import html as _html
 from pathlib import Path
 
 try:
-    from weasyprint import HTML, CSS
+    from weasyprint import HTML, CSS, default_url_fetcher
     WEASYPRINT_AVAILABLE = True
 except Exception:
     WEASYPRINT_AVAILABLE = False
+
+
+def _e(value) -> str:
+    """HTML-escape a value for interpolation into report markup.
+
+    Returns an empty string for None. Use this for every value that comes
+    from the database (or any user input) before placing it in an f-string
+    of HTML.
+    """
+    if value is None:
+        return ""
+    return _html.escape(str(value), quote=True)
+
+
+def _safe_url_fetcher(url, *args, **kwargs):
+    """WeasyPrint URL fetcher that only allows embedded data: URIs.
+
+    Report HTML never needs anything else: photos are embedded as base64
+    data: URIs. Refusing every other scheme means that even if markup were
+    ever injected, WeasyPrint could not read local files (file://) or make
+    network requests (http/https) while rendering. WeasyPrint logs the
+    refusal and skips the resource rather than failing the whole report.
+    """
+    if url.startswith("data:"):
+        return default_url_fetcher(url, *args, **kwargs)
+    raise ValueError(f"Blocked non-embedded resource in report: {url[:80]}")
+
+
+def _render_pdf(html_content: str, css: str) -> bytes:
+    """Render report HTML to PDF bytes with the restricted URL fetcher."""
+    return HTML(string=html_content, url_fetcher=_safe_url_fetcher).write_pdf(
+        stylesheets=[CSS(string=css, url_fetcher=_safe_url_fetcher)]
+    )
 
 
 # ── ATF A&D Record ────────────────────────────────────────────────────────────
@@ -134,19 +175,19 @@ def generate_ad_record(
         disposed_class = ' class="disposed"' if f.date_disposed else ""
         rows_html += f"""
         <tr{disposed_class}>
-            <td>{f.item_number}</td>
-            <td>{f.manufacturer}<br><small>{f.importer or ""}</small></td>
-            <td>{f.model}</td>
-            <td>{f.serial_number}</td>
-            <td>{f.firearm_type.value if hasattr(f.firearm_type, 'value') else f.firearm_type}</td>
-            <td>{f.caliber_gauge}</td>
+            <td>{_e(f.item_number)}</td>
+            <td>{_e(f.manufacturer)}<br><small>{_e(f.importer)}</small></td>
+            <td>{_e(f.model)}</td>
+            <td>{_e(f.serial_number)}</td>
+            <td>{_e(f.firearm_type.value if hasattr(f.firearm_type, 'value') else f.firearm_type)}</td>
+            <td>{_e(f.caliber_gauge)}</td>
             <td>{f.date_acquired.strftime('%m/%d/%Y') if f.date_acquired else ''}</td>
-            <td>{_source_name(f)}</td>
-            <td>{f.acquired_from_address or ''}</td>
+            <td>{_e(_source_name(f))}</td>
+            <td>{_e(f.acquired_from_address)}</td>
             <td>{f.date_disposed.strftime('%m/%d/%Y') if f.date_disposed else ''}</td>
-            <td>{_dest_name(f)}</td>
-            <td>{f.disposed_to_address or ''}</td>
-            <td>{f.notes or ''}</td>
+            <td>{_e(_dest_name(f))}</td>
+            <td>{_e(f.disposed_to_address)}</td>
+            <td>{_e(f.notes)}</td>
         </tr>"""
 
     now = date.today().strftime("%B %d, %Y")
@@ -164,17 +205,17 @@ def generate_ad_record(
     <html>
     <head><meta charset="UTF-8"></head>
     <body>
-        <h1>{title}</h1>
+        <h1>{_e(title)}</h1>
         <div class="subtitle">Generated {now} &bull; For Official Record-Keeping Purposes Only</div>
         <div class="header-block">
             <div class="header-item">
-                <span class="header-label">Collector Name:</span> {user.full_name or user.username}
+                <span class="header-label">Collector Name:</span> {_e(user.full_name or user.username)}
             </div>
             <div class="header-item">
-                <span class="header-label">Address:</span> {ad_addr_str}
+                <span class="header-label">Address:</span> {_e(ad_addr_str)}
             </div>
             <div class="header-item">
-                <span class="header-label">C&amp;R License #:</span> {user.ffl_number or "N/A"}
+                <span class="header-label">C&amp;R License #:</span> {_e(user.ffl_number or "N/A")}
             </div>
             <div class="header-item">
                 <span class="header-label">Total Records:</span> {len(firearms)}
@@ -211,8 +252,7 @@ def generate_ad_record(
     """
 
     if WEASYPRINT_AVAILABLE:
-        pdf = HTML(string=html_content).write_pdf(stylesheets=[CSS(string=AD_RECORD_CSS)])
-        return pdf
+        return _render_pdf(html_content, AD_RECORD_CSS)
     else:
         # Fallback: return HTML as bytes if WeasyPrint not installed
         return html_content.encode("utf-8")
@@ -251,19 +291,19 @@ def generate_insurance_report(
             try:
                 img_path = Path(os.getenv("UPLOAD_DIR", "./app/static/uploads")) / primary.filename
                 img_data = base64.b64encode(img_path.read_bytes()).decode()
-                img_html = f'<img src="data:{primary.mime_type};base64,{img_data}" style="max-width:90px;max-height:65px;object-fit:contain;">'
+                img_html = f'<img src="data:{_e(primary.mime_type)};base64,{img_data}" style="max-width:90px;max-height:65px;object-fit:contain;">'
             except Exception:
                 pass
 
         rows_html += f"""
         <tr>
             <td>{img_html}</td>
-            <td>{f.item_number}</td>
-            <td>{f.manufacturer} {f.model}</td>
-            <td>{f.serial_number}</td>
-            <td>{f.caliber_gauge}</td>
-            <td>{f.firearm_type.value if hasattr(f.firearm_type, 'value') else f.firearm_type}</td>
-            <td>{f.condition or 'N/A'}</td>
+            <td>{_e(f.item_number)}</td>
+            <td>{_e(f.manufacturer)} {_e(f.model)}</td>
+            <td>{_e(f.serial_number)}</td>
+            <td>{_e(f.caliber_gauge)}</td>
+            <td>{_e(f.firearm_type.value if hasattr(f.firearm_type, 'value') else f.firearm_type)}</td>
+            <td>{_e(f.condition or 'N/A')}</td>
             <td>{f.date_acquired.strftime('%m/%d/%Y') if f.date_acquired else ''}</td>
             <td>{acq_price}</td>
             <td>{cur_value}</td>
@@ -278,7 +318,7 @@ def generate_insurance_report(
     city_line = " ".join(filter(None, [getattr(user, 'city', None), getattr(user, 'state', None), getattr(user, 'zip_code', None)]))
     if city_line: addr_parts.append(city_line)
     if getattr(user, 'phone', None): addr_parts.append(user.phone)
-    addr_html = "<br>".join(addr_parts) if addr_parts else ""
+    addr_html = "<br>".join(_e(p) for p in addr_parts) if addr_parts else ""
 
     html_content = f"""
     <!DOCTYPE html>
@@ -286,7 +326,7 @@ def generate_insurance_report(
     <head><meta charset="UTF-8"></head>
     <body>
         <h1>Firearms Insurance Valuation Report</h1>
-        <p class="meta">Prepared: {now} &bull; Owner: {user.full_name or user.username}{"<br>" + addr_html if addr_html else ""}<br>C&amp;R / FFL: {user.ffl_number or "N/A"}</p>
+        <p class="meta">Prepared: {now} &bull; Owner: {_e(user.full_name or user.username)}{"<br>" + addr_html if addr_html else ""}<br>C&amp;R / FFL: {_e(user.ffl_number or "N/A")}</p>
 
         <div class="summary-box">
             <strong>Summary</strong><br>
@@ -331,8 +371,7 @@ def generate_insurance_report(
     """
 
     if WEASYPRINT_AVAILABLE:
-        pdf = HTML(string=html_content).write_pdf(stylesheets=[CSS(string=INSURANCE_CSS)])
-        return pdf
+        return _render_pdf(html_content, INSURANCE_CSS)
     else:
         return html_content.encode("utf-8")
 
@@ -495,10 +534,11 @@ def generate_firearm_summary(firearm: "Firearm", user: "User") -> bytes:
     upload_dir = Path(os.getenv("UPLOAD_DIR", "./app/static/uploads"))
 
     def field(label, val, mono=False):
+        """Render one labelled value; the value is HTML-escaped here."""
         if not val or str(val) == "None":
             return ""
         mono_cls = ' mono' if mono else ''
-        return f"""<div class="field"><label>{label}</label><div class="val{mono_cls}">{val}</div></div>"""
+        return f"""<div class="field"><label>{label}</label><div class="val{mono_cls}">{_e(val)}</div></div>"""
 
     def fmt_date(d):
         return d.strftime("%B %d, %Y") if d else None
@@ -518,7 +558,7 @@ def generate_firearm_summary(firearm: "Firearm", user: "User") -> bytes:
             img_data = base64.b64encode(img_path.read_bytes()).decode()
             primary_html = (
                 f'<div class="primary-photo">'
-                f'<img src="data:{primary.mime_type};base64,{img_data}" '
+                f'<img src="data:{_e(primary.mime_type)};base64,{img_data}" '
                 f'alt="Primary photo"></div>'
             )
 
@@ -534,8 +574,8 @@ def generate_firearm_summary(firearm: "Firearm", user: "User") -> bytes:
             caption = att.description or att.original_filename
             thumbs.append(
                 f'<div class="photo-thumb">'
-                f'<img src="data:{att.mime_type};base64,{img_data}" alt="">'
-                f'<div class="photo-caption">{caption}</div>'
+                f'<img src="data:{_e(att.mime_type)};base64,{img_data}" alt="">'
+                f'<div class="photo-caption">{_e(caption)}</div>'
                 f'</div>'
             )
         if thumbs:
@@ -604,7 +644,7 @@ def generate_firearm_summary(firearm: "Firearm", user: "User") -> bytes:
         special_section = f"""
         <div class="section">
             <div class="section-title">C&amp;R Details</div>
-            <div class="field"><div class="val">{firearm.cr_eligibility_note}</div></div>
+            <div class="field"><div class="val">{_e(firearm.cr_eligibility_note)}</div></div>
         </div>"""
 
     # ── Condition / notes sections ─────────────────────────────────────────────
@@ -613,7 +653,7 @@ def generate_firearm_summary(firearm: "Firearm", user: "User") -> bytes:
         cond_notes_html = f"""
         <div class="section">
             <div class="section-title">Condition Notes</div>
-            <div class="notes-block">{firearm.condition_notes}</div>
+            <div class="notes-block">{_e(firearm.condition_notes)}</div>
         </div>"""
 
     notes_html = ""
@@ -621,25 +661,25 @@ def generate_firearm_summary(firearm: "Firearm", user: "User") -> bytes:
         notes_html = f"""
         <div class="section">
             <div class="section-title">Notes</div>
-            <div class="notes-block">{firearm.notes}</div>
+            <div class="notes-block">{_e(firearm.notes)}</div>
         </div>"""
 
     # ── Owner line ─────────────────────────────────────────────────────────────
     owner_parts = [user.full_name or user.username]
     if getattr(user, "ffl_number", None):
         owner_parts.append(f"FFL {user.ffl_number}")
-    owner_line = " &nbsp;&bull;&nbsp; ".join(owner_parts)
+    owner_line = " &nbsp;&bull;&nbsp; ".join(_e(p) for p in owner_parts)
 
     html_content = f"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8">
-<title>{firearm.manufacturer} {firearm.model} — Firearm Summary</title>
+<title>{_e(firearm.manufacturer)} {_e(firearm.model)} — Firearm Summary</title>
 </head><body>
 
 <div class="header-row">
     <div class="header-text">
-        <div class="firearm-id">#{firearm.item_number}</div>
-        <h1>{firearm.manufacturer} {firearm.model}</h1>
-        <div class="subtitle">S/N: {firearm.serial_number} &nbsp;&bull;&nbsp; {firearm.caliber_gauge}</div>
+        <div class="firearm-id">#{_e(firearm.item_number)}</div>
+        <h1>{_e(firearm.manufacturer)} {_e(firearm.model)}</h1>
+        <div class="subtitle">S/N: {_e(firearm.serial_number)} &nbsp;&bull;&nbsp; {_e(firearm.caliber_gauge)}</div>
         <div class="header-badges">{badge_html}</div>
     </div>
     {primary_html}
@@ -702,10 +742,7 @@ def generate_firearm_summary(firearm: "Firearm", user: "User") -> bytes:
         return html_content.encode("utf-8")
 
     try:
-        pdf = HTML(string=html_content).write_pdf(
-            stylesheets=[CSS(string=FIREARM_SUMMARY_CSS)]
-        )
-        return pdf
+        return _render_pdf(html_content, FIREARM_SUMMARY_CSS)
     except Exception:
         return html_content.encode("utf-8")
 

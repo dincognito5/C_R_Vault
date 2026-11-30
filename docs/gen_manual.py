@@ -174,7 +174,7 @@ st.append(P("3.2 Editing & Disposition",h2))
 st.append(P("Click <b>Edit</b>, then check <i>Disposed</i> to record Date Disposed, Disposition Type, Disposed To, and Price.",body))
 st.append(NOTE("Under 27 CFR 478.125(e), C&amp;R licensees must record the disposition date, the transferee's name and address, and the transfer method. Complete all disposition fields before transferring."))
 st.append(P("3.3 Deleting a Firearm",h2))
-st.append(P("Click <b>Delete</b> on the detail page. Deletion is permanent and is recorded in the audit log; prefer recording a disposition when a firearm leaves your possession.",body))
+st.append(P("Admins can click <b>Delete</b> on the detail page; the button is hidden for write and read users. Deletion is permanent and is recorded in the audit log. It is meant for entries created by mistake or during testing — when a firearm leaves your possession, record a disposition instead so the A&amp;D record stays complete. FFLs and individuals can likewise only be deleted by an admin.",body))
 st.append(P("3.4 Photos & Attachments",h2))
 for l,d in [("Bulk Upload","Select multiple files at once."),
 ("Supported Types","JPEG, PNG, GIF, WebP, PDF, TXT, DOC, DOCX. Validated by actual content, not just the extension. Max 50 MB each."),

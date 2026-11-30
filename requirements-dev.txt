@@ -1,0 +1,20 @@
+# Development and test dependencies (not needed to run C&R Vault).
+#
+#   python -m venv .venv
+#   .venv/Scripts/python -m pip install -r requirements-dev.txt   (Windows)
+#   .venv/bin/python -m pip install -r requirements-dev.txt       (Linux)
+#   python -m pytest
+#
+# The app's own packages are pinned to match requirements.txt. WeasyPrint and
+# psycopg2 are left out on purpose: the tests use SQLite and check report HTML
+# directly, so they run on any OS without system libraries.
+fastapi==0.115.6
+sqlalchemy==2.0.35
+jinja2==3.1.4
+python-multipart==0.0.9
+python-jose[cryptography]==3.4.0
+bcrypt==4.2.0
+python-dotenv==1.0.1
+httpx==0.27.2
+pytest
+reportlab

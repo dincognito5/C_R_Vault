@@ -5,10 +5,15 @@
     <a href="/firearms/{{ firearm.id }}/summary" target="_blank" class="btn btn-secondary"
        title="Generate PDF summary of this firearm">&#128196;<span class="btn-label"> PDF Summary</span></a>
     <a href="/firearms/{{ firearm.id }}/edit" class="btn btn-secondary" title="Edit">&#9999;<span class="btn-label"> Edit</span></a>
+    {% if user.role == 'admin' %}
+    {# The confirm text is passed via a data attribute (HTML-escaped by Jinja)
+       rather than inside the JS string, so record text cannot inject script. #}
     <form method="post" action="/firearms/{{ firearm.id }}/delete"
-          onsubmit="return confirm('Permanently delete {{ firearm.manufacturer }} {{ firearm.model }} ({{ firearm.serial_number }}) and all its attachments? This cannot be undone.')">
+          data-confirm="Permanently delete {{ firearm.manufacturer }} {{ firearm.model }} ({{ firearm.serial_number }}) and all its attachments? This cannot be undone."
+          onsubmit="return confirm(this.dataset.confirm)">
         <button type="submit" class="btn btn-danger" title="Delete">&#128465;<span class="btn-label"> Delete</span></button>
     </form>
+    {% endif %}
     <a href="/firearms" class="btn btn-secondary" title="Back to list">&#8592;<span class="btn-label"> Back</span></a>
 {% endblock %}
 
@@ -221,10 +226,15 @@
 {% if firearm.listing_url %}
 <div class="card mb-24">
     <div class="card-title" style="margin-bottom:10px;">Listing / Reference URL</div>
-    <a href="{{ firearm.listing_url }}" target="_blank" rel="noopener"
+    {# Only http(s) URLs become links; anything else (e.g. javascript:) is shown as text. #}
+    {% if firearm.listing_url.lower().startswith(('http://', 'https://')) %}
+    <a href="{{ firearm.listing_url }}" target="_blank" rel="noopener noreferrer"
        style="color:var(--accent); word-break:break-all; font-size:13px;">
         {{ firearm.listing_url }}
     </a>
+    {% else %}
+    <span style="word-break:break-all; font-size:13px;">{{ firearm.listing_url }}</span>
+    {% endif %}
 </div>
 {% endif %}
 

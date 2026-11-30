@@ -1,0 +1,9 @@
+# Keep LF line endings in the working tree on every OS: these files are
+# deployed to a Linux server and built into a Linux container.
+* text=auto eol=lf
+
+# Binary files
+*.pdf binary
+*.png binary
+*.jpg binary
+*.ico binary

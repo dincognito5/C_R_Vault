@@ -5,10 +5,13 @@
 {% endblock %}
 {% block topbar_actions %}
     <a href="/individuals/{{ individual.id }}/edit" class="btn btn-secondary" title="Edit">&#9999;<span class="btn-label"> Edit</span></a>
+    {% if user.role == 'admin' %}
     <form method="post" action="/individuals/{{ individual.id }}/delete"
-          onsubmit="return confirm('Permanently delete {{ individual.first_name }} {{ individual.last_name }} and all their attachments? This cannot be undone.')">
+          data-confirm="Permanently delete {{ individual.first_name }} {{ individual.last_name }} and all their attachments? This cannot be undone."
+          onsubmit="return confirm(this.dataset.confirm)">
         <button type="submit" class="btn btn-danger" title="Delete">&#128465;<span class="btn-label"> Delete</span></button>
     </form>
+    {% endif %}
     <a href="/individuals" class="btn btn-secondary" title="Back to list">&#8592;<span class="btn-label"> Back</span></a>
 
 {% endblock %}

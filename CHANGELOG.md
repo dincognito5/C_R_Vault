@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.7.4] - 2026-11-30
+
+### Security
+- **Full-backup restore could write files anywhere in the container.**
+  Entries in an uploaded backup zip were extracted without checking their
+  paths, so a crafted zip (`uploads/../app/main.py`, absolute paths) could
+  overwrite application code. Every entry is now confined to the upload
+  directory; unsafe entries are skipped and logged.
+- **PDF reports could be made to embed server files.** Record text was
+  inserted into the report HTML unescaped, and WeasyPrint follows `file://`
+  and `http(s)://` references by default. Text such as a `<link
+  rel="attachment" href="file:///proc/self/environ">` in a notes field could
+  embed the container's environment (including `SECRET_KEY` and passwords)
+  in the next A&D, insurance or firearm-summary PDF. All values are now
+  HTML-escaped, and the PDF renderer only accepts embedded `data:` images.
+- **Stored cross-site scripting.** Delete-confirmation prompts placed record
+  names inside inline JavaScript, where a name containing `');` could run
+  script when Delete was clicked. The prompt text now comes from an escaped
+  `data-confirm` attribute. Listing / reference URLs only accept `http(s)`
+  links (a bare `www.` address gets `https://`); other schemes such as
+  `javascript:` are discarded on save and never rendered as links.
+- **Login lockout could be bypassed.** The client IP was taken from the
+  `X-Forwarded-For` header whenever present, so changing the header on each
+  attempt avoided the lockout and also put fake IPs in the audit log. The
+  header is now ignored unless the connection comes from an address listed in
+  the new `TRUSTED_PROXIES` setting (empty by default; only needed behind a
+  reverse proxy).
+- The attachment delete route now uses the same upload-path check as the
+  other file operations.
+
+### Changed
+- **Deleting firearms, FFLs and individuals is admin-only.** The Delete
+  button is hidden for write and read users, and the server rejects their
+  requests. Recording a disposition remains the normal way to retire a
+  firearm; deleting is for entries made by mistake or during testing.
+
+### Fixed
+- The A&D record and insurance report listed item numbers in text order
+  (1, 10, 100, 2). They now sort numerically, like the firearms list.
+
+### Added
+- Automated tests (`tests/`) for these fixes: run `pytest` after
+  `pip install -r requirements-dev.txt`. They need no database server or
+  WeasyPrint.
+- `.gitattributes` keeps LF line endings on every OS.
+
+---
+
 ## [1.7.3] - 2026-11-30
 
 ### Changed

@@ -79,6 +79,48 @@ def require_write(user: User):
         raise HTTPException(status_code=403, detail="Write access required")
 
 
+def require_admin(user: User):
+    """Raise HTTP 403 unless the user is an admin.
+
+    Used for permanently deleting firearms, FFLs and individuals: A&D
+    records must normally be kept, so only admins can remove them (for
+    example, entries created by mistake or during testing).
+    """
+    if user.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+
+
+def _clean_url(value: str) -> Optional[str]:
+    """Normalize a user-entered web link, allowing only http(s) URLs.
+
+    A bare address like "www.example.com/item" gets "https://" prepended.
+    Any other scheme (javascript:, data:, file:, ...) is rejected and
+    returns None, so stored links can never execute script when clicked.
+    """
+    value = (value or "").strip()
+    if not value:
+        return None
+    lower = value.lower()
+    if lower.startswith(("http://", "https://")):
+        return value
+    if ":" in value.split("/", 1)[0]:
+        return None  # some other scheme, e.g. javascript:alert(1)
+    return "https://" + value
+
+
+def _item_number_order():
+    """ORDER BY expression that sorts item numbers numerically.
+
+    Item numbers are stored as text, so a plain sort gives 1, 10, 100, 2.
+    Purely numeric values sort by their integer value; anything else sorts
+    after them (and then by its text, via a secondary order_by).
+    """
+    return case(
+        (Firearm.item_number.op('~')(r'^[0-9]+$'), cast(Firearm.item_number, Integer)),
+        else_=999999,
+    )
+
+
 def _safe_upload_path(filename: str) -> Path:
     """Resolve a stored filename to an absolute path, verifying it stays within UPLOAD_DIR.
 
@@ -94,12 +136,30 @@ def _safe_upload_path(filename: str) -> Path:
     Raises:
         HTTPException: 400 if the resolved path escapes UPLOAD_DIR.
     """
-    path = (UPLOAD_DIR / filename).resolve()
-    if not str(path).startswith(str(UPLOAD_DIR.resolve())):
+    path = _contained_path(UPLOAD_DIR, filename)
+    if path is None:
         raise HTTPException(status_code=400, detail="Invalid file path")
     return path
 
-app = FastAPI(title="C&R Vault", version="1.7.3")
+
+def _contained_path(base: Path, relative: str) -> Optional[Path]:
+    """Resolve `relative` under `base`, or return None if it would escape `base`.
+
+    Rejects absolute paths, drive letters and any ".." traversal: the fully
+    resolved result must be `base` itself or inside it. (A plain string
+    prefix check is not enough, since "/app/uploads2" starts with
+    "/app/uploads".)
+    """
+    base_resolved = base.resolve()
+    candidate = Path(relative)
+    if candidate.is_absolute() or candidate.drive or candidate.root:
+        return None
+    resolved = (base_resolved / candidate).resolve()
+    if resolved == base_resolved or not resolved.is_relative_to(base_resolved):
+        return None
+    return resolved
+
+app = FastAPI(title="C&R Vault", version="1.7.4")
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -121,17 +181,33 @@ _login_attempts = {}              # ip -> list of failure timestamps
 _login_lock = threading.Lock()
 
 
-def _client_ip(request: Request) -> str:
-    """Resolve the client IP, honoring a single X-Forwarded-For hop.
+# Reverse proxies whose X-Forwarded-For header may be trusted, as a
+# comma-separated list of IPs in the TRUSTED_PROXIES environment variable.
+# Empty by default: C&R Vault is normally reached directly (LAN or Tailscale),
+# and trusting the header from anyone would let a client choose its own IP,
+# bypassing the login lockout and forging addresses in the audit log.
+TRUSTED_PROXIES = {
+    ip.strip() for ip in os.getenv("TRUSTED_PROXIES", "").split(",") if ip.strip()
+}
 
-    When running behind a reverse proxy (e.g. Tailscale Serve, nginx), the
-    real client IP is in X-Forwarded-For. We take the first entry. If absent,
-    fall back to the direct socket address.
+
+def _client_ip(request: Request) -> str:
+    """Resolve the client IP used for login rate limiting and the audit log.
+
+    Uses the direct socket address. X-Forwarded-For is honored only when the
+    direct peer is listed in TRUSTED_PROXIES; then the right-most address that
+    is not itself a trusted proxy is used, since a client can prepend any
+    values it likes to the left of the header.
     """
-    xff = request.headers.get("x-forwarded-for")
-    if xff:
-        return xff.split(",")[0].strip()
-    return request.client.host if request.client else "unknown"
+    peer = request.client.host if request.client else "unknown"
+    if peer not in TRUSTED_PROXIES:
+        return peer
+    xff = request.headers.get("x-forwarded-for", "")
+    hops = [h.strip() for h in xff.split(",") if h.strip()]
+    for hop in reversed(hops):
+        if hop not in TRUSTED_PROXIES:
+            return hop
+    return peer
 
 
 def _is_rate_limited(ip: str):
@@ -660,7 +736,7 @@ async def firearm_create(
         condition_notes=condition_notes or None,
         current_value=opt_float(current_value),
         location=location or None,
-        listing_url=listing_url or None,
+        listing_url=_clean_url(listing_url),
         notes=notes or None,
         is_active=True,
     )
@@ -831,7 +907,7 @@ async def firearm_update(
     firearm.current_value = opt_float(f("current_value"))
     firearm.last_valued_date = opt_date(f("last_valued_date"))
     firearm.location = f("location") or None
-    firearm.listing_url = f("listing_url") or None
+    firearm.listing_url = _clean_url(f("listing_url"))
     firearm.notes = f("notes") or None
     firearm.date_disposed = opt_date(f("date_disposed"))
     firearm.disposition_type = dt
@@ -857,8 +933,8 @@ def firearm_delete(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Delete a firearm and all its attachment files from disk and database."""
-    require_write(user)
+    """Delete a firearm and all its attachment files from disk and database (admin only)."""
+    require_admin(user)
     firearm = db.query(Firearm).options(
         joinedload(Firearm.attachments)
     ).filter(Firearm.id == firearm_id).first()
@@ -1096,7 +1172,7 @@ def delete_attachment(
     firearm_id = att.firearm_id
     ffl_id = att.ffl_id
     individual_id = att.individual_id
-    file_path = UPLOAD_DIR / att.filename
+    file_path = _safe_upload_path(att.filename)
     if file_path.exists():
         file_path.unlink()
     db.delete(att)
@@ -1317,8 +1393,9 @@ def ffl_delete(
 
     Blocked if any firearm record still references this FFL as an acquisition
     or disposition source — those firearms must be reassigned or deleted first.
+    Admin only.
     """
-    require_write(user)
+    require_admin(user)
     ffl = db.query(FFL).options(
         joinedload(FFL.attachments)
     ).filter(FFL.id == ffl_id).first()
@@ -1545,8 +1622,9 @@ def individual_delete(
 
     Blocked if any firearm still references this individual as an acquisition
     or disposition party — those firearms must be reassigned or deleted first.
+    Admin only.
     """
-    require_write(user)
+    require_admin(user)
     ind = db.query(Individual).options(
         joinedload(Individual.attachments)
     ).filter(Individual.id == individual_id).first()
@@ -1618,7 +1696,7 @@ def report_ad_record(
     elif filter_type == "nfa":
         query = query.filter(Firearm.is_nfa == True)
 
-    firearms = query.order_by(Firearm.item_number).all()
+    firearms = query.order_by(_item_number_order(), Firearm.item_number).all()
     pdf_bytes = generate_ad_record(firearms, user)
 
     from app.reports import WEASYPRINT_AVAILABLE
@@ -1639,7 +1717,7 @@ def report_insurance(
     user: User = Depends(get_current_user),
 ):
     """Generate and stream an insurance valuation PDF for active firearms."""
-    firearms = db.query(Firearm).options(joinedload(Firearm.attachments)).filter(Firearm.is_active == True).order_by(Firearm.item_number).all()
+    firearms = db.query(Firearm).options(joinedload(Firearm.attachments)).filter(Firearm.is_active == True).order_by(_item_number_order(), Firearm.item_number).all()
     pdf_bytes = generate_insurance_report(firearms, user)
 
     from app.reports import WEASYPRINT_AVAILABLE
@@ -1992,6 +2070,32 @@ async def restore_database(
 </html>""", status_code=200)
 
 
+def _extract_backup_uploads(zf: zipfile.ZipFile, upload_dir: Path, log=None):
+    """Extract the uploads/ entries of a full-backup zip into upload_dir.
+
+    Every entry is confined to upload_dir: names that are absolute or use
+    ".." to climb out (a "zip slip") are skipped and logged, so a crafted
+    backup cannot overwrite application code or any other file.
+
+    Returns:
+        (extracted_count, skipped_count)
+    """
+    extracted = skipped = 0
+    for name in zf.namelist():
+        if not name.startswith("uploads/") or name.endswith("/"):
+            continue
+        dest = _contained_path(upload_dir, name[len("uploads/"):])
+        if dest is None:
+            skipped += 1
+            if log:
+                log.warning("RESTORE FULL: skipped unsafe path in zip: %r", name[:200])
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(zf.read(name))
+        extracted += 1
+    return extracted, skipped
+
+
 @app.post("/settings/backup/restore-full")
 async def restore_full(
     request: Request,
@@ -2048,16 +2152,9 @@ async def restore_full(
                 os.write(sql_fd, zf.read(sql_name))
                 os.close(sql_fd)
 
-                # Extract uploaded files
-                upload_count = 0
-                for name in names:
-                    if name.startswith("uploads/") and not name.endswith("/"):
-                        rel = name[len("uploads/"):]
-                        dest = upload_dir / rel
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        dest.write_bytes(zf.read(name))
-                        upload_count += 1
-                log.warning("RESTORE FULL: extracted %d upload files", upload_count)
+                upload_count, skipped = _extract_backup_uploads(zf, upload_dir, log)
+                log.warning("RESTORE FULL: extracted %d upload files (%d unsafe entries skipped)",
+                            upload_count, skipped)
 
             # Dispose pool then run psql
             try:
