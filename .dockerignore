@@ -16,6 +16,7 @@
 !requirements.txt
 !app/
 !CR_Vault_User_Manual.pdf
+!docker-entrypoint.sh
 
 # Never copy uploaded files or Python caches, even from inside app/
 app/static/uploads/*

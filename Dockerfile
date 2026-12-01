@@ -30,21 +30,14 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY . .
 
-RUN mkdir -p /app/uploads /app/backups app/static/uploads
+# Unprivileged account the app runs as (see docker-entrypoint.sh).
+RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin crvault \
+ && mkdir -p /app/uploads /app/backups app/static/uploads \
+ && chown crvault:crvault /app/uploads /app/backups \
+ && chmod 755 /app/docker-entrypoint.sh
 
 EXPOSE 8000
 
-# Uses SSL cert if present in ssl/, otherwise plain HTTP.
-# --no-proxy-headers: uvicorn would otherwise trust X-Forwarded-For from
-# 127.0.0.1 and rewrite the client address before the app sees it. Proxy
-# headers are handled only by the app, via TRUSTED_PROXIES (see app/main.py).
-CMD ["sh", "-c", \
-  "if [ -f /app/ssl/localhost.crt ] && [ -f /app/ssl/localhost.key ]; then \
-     uvicorn app.main:app --host 0.0.0.0 --port 8000 \
-       --ssl-certfile /app/ssl/localhost.crt \
-       --ssl-keyfile  /app/ssl/localhost.key \
-       --timeout-keep-alive 300 --no-proxy-headers; \
-   else \
-     uvicorn app.main:app --host 0.0.0.0 --port 8000 \
-       --timeout-keep-alive 300 --no-proxy-headers; \
-   fi"]
+# Starts as root to prepare volumes and the TLS files, then drops to the
+# crvault user and runs uvicorn (with HTTPS if ssl/ has a certificate).
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
