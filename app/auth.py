@@ -17,11 +17,12 @@ Token flow:
 
 
 import os
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt  # PyJWT
+from jwt import InvalidTokenError
 from fastapi import Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
@@ -99,7 +100,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
         A signed JWT string to be stored in the session cookie.
     """
     to_encode = data.copy()
-    expire = datetime.utcnow() + (
+    expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     )
     to_encode.update({"exp": expire})
@@ -133,7 +134,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
         username: str = payload.get("sub")
         if username is None:
             raise HTTPException(status_code=307, headers={"Location": "/login"})
-    except JWTError:
+    except InvalidTokenError:
         raise HTTPException(status_code=307, headers={"Location": "/login"})
 
     user = db.query(User).filter(User.username == username).first()

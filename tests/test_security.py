@@ -124,11 +124,15 @@ def test_report_html_escapes_record_text(monkeypatch, render):
 
 @pytest.mark.parametrize("url", [
     "file:///proc/self/environ", "http://169.254.169.254/", "https://example.com/x.png",
-    "ftp://host/x", "/etc/passwd",
+    "ftp://host/x", "/etc/passwd", "FILE:///etc/passwd", " data-not-a-scheme", "",
 ])
-def test_pdf_url_fetcher_blocks_non_data_urls(url):
-    with pytest.raises(ValueError):
-        reports._safe_url_fetcher(url)
+def test_pdf_fetcher_blocks_non_data_urls(url):
+    assert not reports._report_url_allowed(url)
+
+
+def test_pdf_fetcher_allows_embedded_images():
+    assert reports._report_url_allowed("data:image/png;base64,iVBORw0KGgo=")
+    assert reports.REPORT_ALLOWED_PROTOCOLS == ("data",)
 
 
 # ── Templates ─────────────────────────────────────────────────────────────────

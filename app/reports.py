@@ -22,7 +22,7 @@ the User record and printed in each report header.
 Security:
     Every value taken from the database is HTML-escaped with _e() before it
     is placed in report markup, so record text can never inject tags. PDFs
-    are rendered with _safe_url_fetcher, which only allows the data: URIs
+    are rendered with _DataOnlyFetcher, which only allows the data: URIs
     used for embedded photos; WeasyPrint's default fetcher would otherwise
     follow file:// and http(s):// references (local file disclosure / SSRF).
 """
@@ -42,10 +42,17 @@ import html as _html
 from pathlib import Path
 
 try:
-    from weasyprint import HTML, CSS, default_url_fetcher
+    from weasyprint import HTML, CSS
+    from weasyprint.urls import URLFetcher
     WEASYPRINT_AVAILABLE = True
-except Exception:
+except Exception as _exc:  # missing system libraries, or an incompatible version
     WEASYPRINT_AVAILABLE = False
+    # Say so loudly: otherwise every report silently downloads as HTML.
+    print(f"[crvault] WARNING: WeasyPrint unavailable, reports will be HTML: {_exc!r}",
+          flush=True)
+
+# Report HTML only ever embeds photos as data: URIs; nothing else is fetched.
+REPORT_ALLOWED_PROTOCOLS = ("data",)
 
 
 def _e(value) -> str:
@@ -60,24 +67,41 @@ def _e(value) -> str:
     return _html.escape(str(value), quote=True)
 
 
-def _safe_url_fetcher(url, *args, **kwargs):
-    """WeasyPrint URL fetcher that only allows embedded data: URIs.
+def _report_url_allowed(url: str) -> bool:
+    """Return True only for URLs whose scheme is in REPORT_ALLOWED_PROTOCOLS."""
+    scheme, sep, _ = (url or "").partition(":")
+    return bool(sep) and scheme.strip().lower() in REPORT_ALLOWED_PROTOCOLS
 
-    Report HTML never needs anything else: photos are embedded as base64
-    data: URIs. Refusing every other scheme means that even if markup were
-    ever injected, WeasyPrint could not read local files (file://) or make
-    network requests (http/https) while rendering. WeasyPrint logs the
-    refusal and skips the resource rather than failing the whole report.
-    """
-    if url.startswith("data:"):
-        return default_url_fetcher(url, *args, **kwargs)
-    raise ValueError(f"Blocked non-embedded resource in report: {url[:80]}")
+
+if WEASYPRINT_AVAILABLE:
+    class _DataOnlyFetcher(URLFetcher):
+        """WeasyPrint URL fetcher that only allows embedded data: URIs.
+
+        Report HTML never needs anything else: photos are embedded as base64
+        data: URIs. Refusing every other scheme means that even if markup were
+        ever injected, WeasyPrint could not read local files (file://) or make
+        network requests (http/https) while rendering. WeasyPrint logs the
+        refusal and skips the resource rather than failing the whole report.
+
+        Two layers: WeasyPrint's own allowed_protocols setting, plus our own
+        check in fetch() in case that option's behavior changes.
+        """
+
+        def __init__(self):
+            super().__init__(allowed_protocols=REPORT_ALLOWED_PROTOCOLS,
+                             allow_redirects=False, timeout=5)
+
+        def fetch(self, url, headers=None):
+            if not _report_url_allowed(url):
+                raise ValueError(f"Blocked non-embedded resource in report: {url[:80]}")
+            return super().fetch(url, headers)
 
 
 def _render_pdf(html_content: str, css: str) -> bytes:
-    """Render report HTML to PDF bytes with the restricted URL fetcher."""
-    return HTML(string=html_content, url_fetcher=_safe_url_fetcher).write_pdf(
-        stylesheets=[CSS(string=css, url_fetcher=_safe_url_fetcher)]
+    """Render report HTML to PDF bytes with the data:-only URL fetcher."""
+    fetcher = _DataOnlyFetcher()
+    return HTML(string=html_content, url_fetcher=fetcher).write_pdf(
+        stylesheets=[CSS(string=css, url_fetcher=fetcher)]
     )
 
 

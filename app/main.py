@@ -28,6 +28,7 @@ Security model:
 
 import asyncio
 import os
+from contextlib import asynccontextmanager
 import uuid
 import shutil
 import subprocess
@@ -159,7 +160,14 @@ def _contained_path(base: Path, relative: str) -> Optional[Path]:
         return None
     return resolved
 
-app = FastAPI(title="C&R Vault", version="1.7.6")
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Run startup() once when the server starts (replaces @app.on_event)."""
+    startup()
+    yield
+
+
+app = FastAPI(title="C&R Vault", version="1.7.6", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -336,7 +344,6 @@ templates.env.filters["phone"] = format_phone
 
 # ── Startup ───────────────────────────────────────────────────────────────────
 
-@app.on_event("startup")
 def startup():
     """Application startup handler.
 
@@ -406,7 +413,7 @@ def do_restore(sql_path, dbuser, dbname, dbpass, dbhost):
 @app.get("/login", response_class=HTMLResponse)
 def login_page(request: Request):
     """Render the login page."""
-    return templates.TemplateResponse("login.html", {"request": request})
+    return templates.TemplateResponse(request, "login.html", {"request": request})
 
 
 @app.post("/login")
@@ -431,7 +438,7 @@ def login(
     locked, retry_after = _is_rate_limited(client_ip)
     if locked:
         mins = max(1, retry_after // 60)
-        return templates.TemplateResponse("login.html", {
+        return templates.TemplateResponse(request, "login.html", {
             "request": request,
             "error": f"Too many failed login attempts. Try again in about {mins} minute(s).",
         }, status_code=429)
@@ -443,7 +450,7 @@ def login(
                     entity_type="auth", detail="Failed login attempt",
                     request=request)
         db.commit()
-        return templates.TemplateResponse("login.html", {
+        return templates.TemplateResponse(request, "login.html", {
             "request": request,
             "error": "Invalid username or password"
         }, status_code=401)
@@ -498,7 +505,7 @@ def dashboard(
         license_days = (user.license_expiration - date.today()).days
     show_license_alert = license_days is not None and license_days <= LICENSE_WARN_DAYS
 
-    return templates.TemplateResponse("dashboard.html", {
+    return templates.TemplateResponse(request, "dashboard.html", {
         "request": request,
         "user": user,
         "license_days": license_days,
@@ -600,7 +607,7 @@ def firearms_list(
     firearms = query.offset(offset).limit(per_page).all()
     total_pages = (total_count + per_page - 1) // per_page
 
-    return templates.TemplateResponse("firearms_list.html", {
+    return templates.TemplateResponse(request, "firearms_list.html", {
         "request": request,
         "user": user,
         "firearms": firearms,
@@ -630,7 +637,7 @@ def firearm_new(
     # Auto-generate next item number
     last = db.query(Firearm).order_by(desc(Firearm.id)).first()
     next_num = f"{(last.id + 1) if last else 1:04d}"
-    return templates.TemplateResponse("firearm_form.html", {
+    return templates.TemplateResponse(request, "firearm_form.html", {
         "request": request,
         "user": user,
         "firearm": None,
@@ -768,7 +775,7 @@ def firearm_detail(
     ).filter(Firearm.id == firearm_id).first()
     if not firearm:
         raise HTTPException(status_code=404)
-    return templates.TemplateResponse("firearm_detail.html", {
+    return templates.TemplateResponse(request, "firearm_detail.html", {
         "request": request,
         "user": user,
         "firearm": firearm,
@@ -831,7 +838,7 @@ def firearm_edit(
         raise HTTPException(status_code=404)
     ffls = db.query(FFL).order_by(FFL.business_name).all()
     individuals = db.query(Individual).order_by(Individual.last_name).all()
-    return templates.TemplateResponse("firearm_form.html", {
+    return templates.TemplateResponse(request, "firearm_form.html", {
         "request": request,
         "user": user,
         "firearm": firearm,
@@ -1205,7 +1212,7 @@ def ffls_list(
             FFL.city.ilike(like),
         ))
     ffls = query.order_by(FFL.business_name).all()
-    return templates.TemplateResponse("ffls_list.html", {
+    return templates.TemplateResponse(request, "ffls_list.html", {
         "request": request, "user": user, "ffls": ffls, "q": q
     })
 
@@ -1213,7 +1220,7 @@ def ffls_list(
 @app.get("/ffls/new", response_class=HTMLResponse)
 def ffl_new(request: Request, user: User = Depends(get_current_user)):
     """Render the Add FFL form."""
-    return templates.TemplateResponse("ffl_form.html", {
+    return templates.TemplateResponse(request, "ffl_form.html", {
         "request": request, "user": user, "ffl": None
     })
 
@@ -1270,7 +1277,7 @@ def ffl_detail(
     ).order_by(
         case((Firearm.item_number.op('~')(r'^[0-9]+$'), cast(Firearm.item_number, Integer)), else_=999999)
     ).all()
-    return templates.TemplateResponse("ffl_detail.html", {
+    return templates.TemplateResponse(request, "ffl_detail.html", {
         "request": request, "user": user, "ffl": ffl, "associated_firearms": associated
     })
 
@@ -1286,7 +1293,7 @@ def ffl_edit(
     ffl = db.query(FFL).filter(FFL.id == ffl_id).first()
     if not ffl:
         raise HTTPException(status_code=404)
-    return templates.TemplateResponse("ffl_form.html", {
+    return templates.TemplateResponse(request, "ffl_form.html", {
         "request": request, "user": user, "ffl": ffl
     })
 
@@ -1446,7 +1453,7 @@ def individuals_list(
             Individual.dl_number.ilike(like),
         ))
     people = query.order_by(Individual.last_name, Individual.first_name).all()
-    return templates.TemplateResponse("individuals_list.html", {
+    return templates.TemplateResponse(request, "individuals_list.html", {
         "request": request, "user": user, "people": people, "q": q
     })
 
@@ -1454,7 +1461,7 @@ def individuals_list(
 @app.get("/individuals/new", response_class=HTMLResponse)
 def individual_new(request: Request, user: User = Depends(get_current_user)):
     """Render the Add Individual form."""
-    return templates.TemplateResponse("individual_form.html", {
+    return templates.TemplateResponse(request, "individual_form.html", {
         "request": request, "user": user, "individual": None
     })
 
@@ -1514,7 +1521,7 @@ def individual_detail(
     ).order_by(
         case((Firearm.item_number.op('~')(r'^[0-9]+$'), cast(Firearm.item_number, Integer)), else_=999999)
     ).all()
-    return templates.TemplateResponse("individual_detail.html", {
+    return templates.TemplateResponse(request, "individual_detail.html", {
         "request": request, "user": user, "individual": ind, "associated_firearms": associated
     })
 
@@ -1530,7 +1537,7 @@ def individual_edit(
     ind = db.query(Individual).filter(Individual.id == individual_id).first()
     if not ind:
         raise HTTPException(status_code=404)
-    return templates.TemplateResponse("individual_form.html", {
+    return templates.TemplateResponse(request, "individual_form.html", {
         "request": request, "user": user, "individual": ind
     })
 
@@ -1664,7 +1671,7 @@ def reports_page(
     db: Session = Depends(get_db)
 ):
     """Render the reports landing page."""
-    return templates.TemplateResponse("reports.html", {
+    return templates.TemplateResponse(request, "reports.html", {
         "request": request, "user": user
     })
 
@@ -1865,7 +1872,7 @@ def backup_page(
     """Render the Backup & Restore settings page (admin only)."""
     if user.role != "admin":
         raise HTTPException(status_code=403)
-    return templates.TemplateResponse("settings_backup.html", {
+    return templates.TemplateResponse(request, "settings_backup.html", {
         "request": request, "user": user, "msg": msg, "error": error
     })
 
@@ -2524,7 +2531,7 @@ def ffl_directory_page(
     count = db.query(FFLDirectory).count()
     # Get most recently imported record's timestamp
     latest = db.query(FFLDirectory).order_by(FFLDirectory.imported_at.desc()).first()
-    return templates.TemplateResponse("settings_ffl_directory.html", {
+    return templates.TemplateResponse(request, "settings_ffl_directory.html", {
         "request": request, "user": user,
         "msg": msg, "error": error,
         "count": count,
@@ -2623,7 +2630,7 @@ def settings_page(
     db: Session = Depends(get_db),
 ):
     """Render the Settings landing page."""
-    return templates.TemplateResponse("settings.html", {
+    return templates.TemplateResponse(request, "settings.html", {
         "request": request, "user": user
     })
 
@@ -2636,7 +2643,7 @@ def settings_profile_page(
     saved: str = ""
 ):
     """Render the user profile/settings page."""
-    return templates.TemplateResponse("settings_profile.html", {
+    return templates.TemplateResponse(request, "settings_profile.html", {
         "request": request, "user": user, "saved": saved
     })
 
@@ -2672,12 +2679,12 @@ async def settings_profile_update(
     new_pw = form.get("new_password", "")
     if new_pw:
         if len(new_pw) < 10:
-            return templates.TemplateResponse("settings_profile.html", {
+            return templates.TemplateResponse(request, "settings_profile.html", {
                 "request": request, "user": user, "error": "Password must be at least 10 characters"
             })
         confirm = form.get("confirm_password", "")
         if new_pw != confirm:
-            return templates.TemplateResponse("settings_profile.html", {
+            return templates.TemplateResponse(request, "settings_profile.html", {
                 "request": request, "user": user, "error": "Passwords do not match"
             })
         user.hashed_password = hash_password(new_pw)
@@ -2762,7 +2769,7 @@ def settings_audit_page(
 
     # Distinct actions for the filter dropdown
     actions = [r[0] for r in db.query(AuditLog.action).distinct().all() if r[0]]
-    return templates.TemplateResponse("settings_audit.html", {
+    return templates.TemplateResponse(request, "settings_audit.html", {
         "request": request, "user": user,
         "entries": entries, "actions": sorted(actions),
         "current_action": action,
@@ -2783,7 +2790,7 @@ def settings_users_page(
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     users = db.query(User).order_by(User.created_at).all()
-    return templates.TemplateResponse("settings_users.html", {
+    return templates.TemplateResponse(request, "settings_users.html", {
         "request": request, "user": user, "users": users,
         "saved": saved, "error": error
     })
@@ -2807,19 +2814,19 @@ async def settings_users_create(
 
     if not username or not password:
         users = db.query(User).order_by(User.created_at).all()
-        return templates.TemplateResponse("settings_users.html", {
+        return templates.TemplateResponse(request, "settings_users.html", {
             "request": request, "user": user, "users": users,
             "error": "Username and password are required."
         })
     if len(password) < 10:
         users = db.query(User).order_by(User.created_at).all()
-        return templates.TemplateResponse("settings_users.html", {
+        return templates.TemplateResponse(request, "settings_users.html", {
             "request": request, "user": user, "users": users,
             "error": "Password must be at least 10 characters."
         })
     if db.query(User).filter(User.username == username).first():
         users = db.query(User).order_by(User.created_at).all()
-        return templates.TemplateResponse("settings_users.html", {
+        return templates.TemplateResponse(request, "settings_users.html", {
             "request": request, "user": user, "users": users,
             "error": f"Username '{username}' already exists."
         })

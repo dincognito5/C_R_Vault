@@ -24,7 +24,39 @@ ROOT = Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 sys.path.insert(0, str(ROOT))
 
+_TMP = Path(tempfile.mkdtemp(prefix="crvault-test-"))
+
 os.environ.setdefault("SECRET_KEY", "test-" + "x" * 64)
-os.environ.setdefault("DATABASE_URL", "sqlite://")
-os.environ.setdefault("UPLOAD_DIR", tempfile.mkdtemp(prefix="crvault-test-uploads-"))
+# A file, not ":memory:", so every connection sees the same database.
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{(_TMP / 'test.db').as_posix()}")
+os.environ.setdefault("UPLOAD_DIR", str(_TMP / "uploads"))
 os.environ.setdefault("TRUSTED_PROXIES", "")
+os.environ.setdefault("ADMIN_USERNAME", "admin")
+os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password-123")
+
+import pytest  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def app_client():
+    """A TestClient running the real app (lifespan included) on the test DB."""
+    from fastapi.testclient import TestClient
+    import app.main as main
+    with TestClient(main.app, base_url="http://testserver") as client:
+        yield client
+
+
+@pytest.fixture
+def login():
+    """Return a function that signs a fresh client in and returns it."""
+    from fastapi.testclient import TestClient
+    import app.main as main
+
+    def _login(username="admin", password=os.environ["ADMIN_PASSWORD"]):
+        main._login_attempts.clear()
+        c = TestClient(main.app, base_url="http://testserver")
+        r = c.post("/login", data={"username": username, "password": password},
+                   follow_redirects=False)
+        assert r.status_code == 302, (r.status_code, r.text[:200])
+        return c
+    return _login
