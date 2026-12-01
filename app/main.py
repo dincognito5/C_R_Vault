@@ -2023,17 +2023,29 @@ def _record_restore(action: str, username: str, ip: str, detail: str) -> None:
         db.commit()
 
 
-# Lines newer pg_dump versions write that an older server rejects, and that
-# are safe to drop because they only restate the default. Backups made while
-# the image had pg_dump 17 (server 16) contain "SET transaction_timeout = 0;".
+# Lines in older backups that the restore must skip:
+#  - "SET transaction_timeout = 0;": written by pg_dump 17 (the image's client
+#    before v1.8.0); the PostgreSQL 16 server rejects it, and 0 is the default.
+#  - "ALTER <object> ... OWNER TO <role>;": backups made before v1.8.0 (by the
+#    superuser, without --no-owner) hand every object to the superuser, which
+#    the app's unprivileged role isn't allowed to do. Skipping them leaves the
+#    restored objects owned by the app role, which is what it needs.
 DROPPABLE_DUMP_LINES = {b"SET transaction_timeout = 0;"}
+OWNER_LINE_RE = re.compile(
+    rb"^ALTER (TABLE|SEQUENCE|VIEW|MATERIALIZED VIEW|TYPE|DOMAIN|FUNCTION|SCHEMA) "
+    rb"[^;]* OWNER TO [A-Za-z0-9_\"]+;$")
+
+
+def _droppable_dump_line(line: bytes) -> bool:
+    line = line.rstrip(b"\r")
+    return line in DROPPABLE_DUMP_LINES or bool(OWNER_LINE_RE.match(line))
 
 
 def _make_restorable(sql_path: Path) -> int:
-    """Remove DROPPABLE_DUMP_LINES from a dump in place; return how many were removed."""
+    """Remove droppable lines (see above) from a dump in place; return how many."""
     data = sql_path.read_bytes()
     lines = data.split(b"\n")
-    kept = [l for l in lines if l.rstrip(b"\r") not in DROPPABLE_DUMP_LINES]
+    kept = [l for l in lines if not _droppable_dump_line(l)]
     removed = len(lines) - len(kept)
     if removed:
         sql_path.write_bytes(b"\n".join(kept))

@@ -21,6 +21,27 @@ services:
       timeout: 5s
       retries: 5
 
+  # One-shot setup, run on every "docker compose up" before the web app:
+  # creates/updates the unprivileged database role the app uses and makes it
+  # the owner of the app's tables (see db/app-role.sql). Only this service and
+  # "db" get the superuser password.
+  db-init:
+    image: postgres:16-alpine
+    restart: "no"
+    command: ["sh", "/crvault-db/init-app-role.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: crvault
+      PGDATABASE: crvault
+      PGPASSWORD: ${DB_PASSWORD}
+      APP_DB_USER: crvault_app
+      APP_DB_PASSWORD: ${DB_APP_PASSWORD:?Set DB_APP_PASSWORD in .env (see .env.example)}
+    volumes:
+      - ./db:/crvault-db:ro,z
+    depends_on:
+      db:
+        condition: service_healthy
+
   web:
     build: .
     restart: unless-stopped
@@ -30,9 +51,11 @@ services:
       # "127.0.0.1:8001" for a second (dev/test) instance on the same server.
       - "${CRVAULT_PUBLISH:-8000}:8000"
     environment:
-      DB_PASSWORD: ${DB_PASSWORD}
+      # The app connects as the unprivileged role set up by db-init, never as
+      # the database superuser.
+      DB_USER: crvault_app
+      DB_PASSWORD: ${DB_APP_PASSWORD:?Set DB_APP_PASSWORD in .env (see .env.example)}
       DB_HOST: db
-      DB_USER: crvault
       DB_NAME: crvault
       SECRET_KEY: ${SECRET_KEY}
       ADMIN_USERNAME: ${ADMIN_USERNAME}
@@ -55,6 +78,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:

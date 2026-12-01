@@ -95,3 +95,20 @@ def test_restore_drops_only_the_known_harmless_line(tmp_path):
     assert b"SET transaction_timeout = 0;\n" not in text.replace(b"'SET transaction_timeout = 0;'", b"")
     assert b"SET transaction_timeout = 5;" in text          # non-default value kept
     assert b"VALUES ('SET transaction_timeout = 0;')" in text  # data untouched
+
+
+def test_restore_drops_owner_lines_from_old_backups(tmp_path):
+    dump = tmp_path / "old.sql"
+    dump.write_bytes(
+        b"CREATE TYPE public.firearmtype AS ENUM ('RIFLE');\n"
+        b"ALTER TYPE public.firearmtype OWNER TO crvault;\n"
+        b"CREATE TABLE public.firearms (id integer);\n"
+        b"ALTER TABLE public.firearms OWNER TO crvault;\n"
+        b"ALTER SEQUENCE public.firearms_id_seq OWNER TO crvault;\n"
+        b"ALTER TABLE ONLY public.firearms ADD CONSTRAINT firearms_pkey PRIMARY KEY (id);\n"
+        b"INSERT INTO public.firearms VALUES (1); -- ALTER TABLE x OWNER TO y;\n")
+    assert main._make_restorable(dump) == 3
+    text = dump.read_bytes()
+    assert b"OWNER TO crvault;\n" not in text
+    assert b"ADD CONSTRAINT firearms_pkey" in text            # real DDL kept
+    assert b"-- ALTER TABLE x OWNER TO y;" in text             # not a whole line: kept

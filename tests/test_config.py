@@ -23,7 +23,7 @@ def _example_values():
     return values
 
 
-@pytest.mark.parametrize("key", ["SECRET_KEY", "ADMIN_PASSWORD", "DB_PASSWORD"])
+@pytest.mark.parametrize("key", ["SECRET_KEY", "ADMIN_PASSWORD", "DB_PASSWORD", "DB_APP_PASSWORD"])
 def test_env_example_placeholders_are_rejected(key):
     """Whatever .env.example ships as a placeholder must be refused."""
     assert is_placeholder(_example_values()[key])
