@@ -224,7 +224,8 @@ st.append(PageBreak())
 # 7
 st.append(P("7. Settings & User Management",h1)); st.append(HR())
 st.append(P("7.1 Your Profile",h2))
-st.append(P("Settings \u2192 Profile: full name, C&amp;R license number and expiration, address, phone (used in report headers), and Change Password (minimum 10 characters).",body))
+st.append(P("Settings \u2192 Profile: full name, C&amp;R license number and expiration, address, phone (used in report headers), and Change Password (minimum 10 characters). Changing your password requires your current password, and signs you out on every other browser and device; this browser stays signed in.",body))
+st.append(P("<b>Sign out other sessions</b> on the same page signs you out everywhere else without changing your password \u2014 for example after using a shared computer or losing a phone. An admin resetting your password or changing your role also signs you out everywhere.",body))
 st.append(P("7.2 Your License Expiration & History",h2))
 st.append(P("Enter your own C&amp;R / FFL license <b>expiration date</b> on the profile page. When your license is within 90 days of expiring, a warning banner appears at the top of the dashboard; once it has expired, the banner turns red. The banner links straight to the profile page.",body))
 st.append(P("When you renew, update the license number and expiration on your profile and save. The previous number and expiration are recorded automatically and listed in a <b>License History</b> section on the profile page, so you keep a record of which license was in effect when. Reports always use the current number. Entering a license for the first time is not recorded as a renewal.",body))
@@ -246,10 +247,13 @@ st.append(P("8. Backup & Restore",h1)); st.append(HR())
 st.append(P("Settings \u2192 Backup & Restore (admin only). Regular backups are strongly recommended, especially before upgrades or migrating hosts.",body))
 st.append(B("<b>Database Only (.sql)</b> \u2014 all records, users, FFLs, individuals, license histories, and the audit log. No uploaded files."))
 st.append(B("<b>Full Backup (.zip)</b> \u2014 database plus all uploaded photos/documents. Recommended for disaster recovery and for moving between Docker hosts."))
-st.append(P("To restore: choose the matching section, select your file, type <font name='Courier'>RESTORE</font> to confirm, and click Restore (runs in the background).",body))
-st.append(WARN("Restoring replaces the current database entirely. Data entered after the backup was taken is lost. Download a fresh backup before restoring."))
+st.append(P("To restore: choose the matching section, select your file, type <font name='Courier'>RESTORE</font> to confirm, and click Restore. It runs in the background and you return to the main page; the result (success or failure) is shown at the top of the Backup &amp; Restore page.",body))
+st.append(B("<b>Automatic safety backup</b> \u2014 before every restore, the current database is saved automatically. The five most recent are listed under <i>Automatic Pre-Restore Backups</i> and can be downloaded and restored to undo a restore."))
+st.append(B("<b>All or nothing</b> \u2014 if the backup file contains any error, the restore is rolled back and nothing changes."))
+st.append(B("<b>Audit history kept</b> \u2014 audit log entries newer than the backup are carried over, so the record of what happened isn't lost."))
+st.append(WARN("Restoring replaces the current records with those in the backup. Records entered after the backup was taken are replaced too (they remain in the automatic safety backup)."))
 st.append(P("8.1 Applying SQL Patches",h2))
-st.append(P("From v1.6.1, missing tables and columns are added automatically at startup, so patches are mainly for data corrections or older installs: Settings \u2192 Backup & Restore \u2192 Apply SQL Patch, select the file, type PATCH, click Apply. Runs with ON_ERROR_STOP=1. Schema-only migrations may report \"0 statements executed\" on success.",body))
+st.append(P("From v1.6.1, missing tables and columns are added automatically at startup, so patches are mainly for data corrections or older installs: Settings \u2192 Backup & Restore \u2192 Apply SQL Patch, select the file, type PATCH, click Apply. The patch runs as a single transaction: if any statement fails, nothing changes. Schema-only migrations may report \"0 statements executed\" on success.",body))
 
 # 9
 st.append(P("9. Security & Privacy",h1)); st.append(HR())
@@ -257,6 +261,9 @@ for l,d in [("HTTPS / TLS","All traffic encrypted; the self-signed cert causes b
 ("JWT Authentication","Signed tokens in HttpOnly cookies, protecting against XSS."),
 ("Password Hashing","bcrypt; plaintext passwords are never stored."),
 ("Mandatory SECRET_KEY","The app refuses to start with a missing or insecure signing key, preventing forged sessions."),
+("Revocable Sessions","Changing a password, or Sign out other sessions, ends every other session at once."),
+("Cross-Site Request Protection","Changes are only accepted from C&amp;R Vault's own pages, so another website (or another service on the same server) can't act through your browser."),
+("Least Privilege","The app runs as an unprivileged user in its container and connects to the database with an account that has no administrator rights."),
 ("Login Rate Limiting","Repeated failed logins from one address trigger a temporary lockout."),
 ("Role-Based Access Control","Three roles, enforced on every mutating route."),
 ("Security Headers","X-Frame-Options, X-Content-Type-Options, Referrer-Policy, and a Content-Security-Policy on all responses."),
@@ -299,7 +306,8 @@ for issue,steps in [
 ("Can't access the app",["docker compose ps \u2014 confirm both containers run.","Ensure port 8000 isn't blocked by the firewall."]),
 ("Audit Log, FFL History, or profile page is empty/errors",["From v1.6.1, missing tables and columns are created automatically at startup \u2014 rebuild and check docker compose logs web for [crvault] schema messages. On older versions, apply the bundled migrations: crvault_add_audit_log.sql, crvault_add_ffl_history.sql, and crvault_add_user_license.sql."]),
 ("Shareable list opens with odd characters in Excel",["Use the CSV option, which is saved with a UTF-8 marker so Excel shows accented names correctly; open it by double-clicking rather than pasting."]),
-("Restore appears to hang",["It runs in the background \u2014 wait 10\u201315 seconds, then reload."]),
+("Restore appears to hang",["It runs in the background \u2014 wait 10\u201315 seconds, then check the result at the top of Settings \u2192 Backup &amp; Restore."]),
+("Restore failed",["Nothing was changed. The message on the Backup &amp; Restore page names the first error in the backup file."]),
 ("Cannot delete an FFL / individual",["A firearm still references it \u2014 reassign or delete those firearms first."]),
 ("Dropdowns not working on the firearm form",["Check the browser console (F12) for a JavaScript error, often a stray non-ASCII character from a customized template."])]:
     st.append(P(f"<b>{issue}</b>",h3))

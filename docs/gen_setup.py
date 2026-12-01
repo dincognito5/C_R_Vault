@@ -208,9 +208,10 @@ st.append(P("<b>Configure .env</b>",h3))
 for i,t in enumerate(["<font name='Courier'>copy C:\\C&amp;R\\.env.example C:\\C&amp;R\\.env</font>",
 "Open .env in Notepad and replace every placeholder with strong values.",
 "Generate a SECRET_KEY: <font name='Courier'>python3 -c \"import secrets; print(secrets.token_hex(32))\"</font>",
+"Set <font name='Courier'>DB_PASSWORD</font> and <font name='Courier'>DB_APP_PASSWORD</font> to two different strong passwords (generate each with <font name='Courier'>python3 -c \"import secrets; print(secrets.token_urlsafe(24))\"</font>). Since v1.8.0 the app uses its own unprivileged database account (DB_APP_PASSWORD); the superuser password (DB_PASSWORD) is only given to the database containers.",
 "Set <font name='Courier'>HTTPS=false</font> for local-only use (or see 2.2 for HTTPS)."],1):
     st.append(P(f"{i}.&nbsp; {t}",bullet))
-st.append(WARN("SECRET_KEY is mandatory. The application refuses to start if SECRET_KEY is missing, left as the placeholder, or shorter than 32 characters. Generate a real key before the first run or the web container will exit immediately."))
+st.append(WARN("SECRET_KEY, DB_APP_PASSWORD and ADMIN_PASSWORD are mandatory. Nothing starts if DB_APP_PASSWORD is missing; the containers refuse to start if any of them is still the example placeholder, if SECRET_KEY is shorter than 32 characters, or if DB_APP_PASSWORD is shorter than 16 characters or the same as DB_PASSWORD."))
 st.append(P("<b>First Run</b>",h3))
 st.append(CODE("cd C:\\C&R\ndocker compose up -d --build"))
 st.append(P("Wait 20\u201330 seconds, then open <b>http://localhost:8000</b>. Log in with ADMIN_USERNAME / ADMIN_PASSWORD from .env.",body))
@@ -251,8 +252,8 @@ st.append(CODE("sudo mkdir -p /opt/crvault\nsudo chown $USER:$USER /opt/crvault\
 st.append(P("Transfer the distribution (from Windows PowerShell):",body))
 st.append(CODE('scp -r "C:\\C&R\\*" user@192.168.1.99:/opt/crvault/'))
 st.append(P("3.3 Configure .env",h2))
-st.append(CODE("cp .env.example .env\nnano .env\npython3 -c \"import secrets; print(secrets.token_hex(32))\"\nchmod 600 .env"))
-st.append(WARN("SECRET_KEY is mandatory \u2014 set a real 64-character key in .env before first run or the container will exit. Set HTTPS=true for any networked server."))
+st.append(CODE("cp .env.example .env\nnano .env\npython3 -c \"import secrets; print(secrets.token_hex(32))\"      # SECRET_KEY\npython3 -c \"import secrets; print(secrets.token_urlsafe(24))\"  # DB_PASSWORD, DB_APP_PASSWORD\nchmod 600 .env"))
+st.append(WARN("Set real values for SECRET_KEY (64 hex characters), DB_PASSWORD, DB_APP_PASSWORD (different from DB_PASSWORD) and ADMIN_PASSWORD before the first run; the containers refuse to start with missing or placeholder values. Set HTTPS=true for any networked server."))
 st.append(P("3.4 Open Firewall Port",h2))
 st.append(CODE("sudo firewall-cmd --permanent --add-port=8000/tcp\nsudo firewall-cmd --reload"))
 st.append(P("3.5 First Run",h2))
@@ -302,6 +303,7 @@ st.append(P("Copy the new files over the old ones, then rebuild:",body))
 st.append(CODE("cd /opt/crvault      # or C:\\C&R on Windows\ndocker compose down\ndocker compose up -d --build"))
 st.append(NOTE("Code and template changes always require <font name='Courier'>docker compose up -d --build</font> \u2014 a plain restart keeps running the old image, because the application code is built into the image rather than mounted. After rebuilding, hard-refresh the browser (Ctrl+Shift+R)."))
 st.append(NOTE("<b>Automatic schema updates (v1.6.1+).</b> At startup the application creates any missing tables and adds any missing columns, so new releases no longer require applying a SQL migration before deploying. Updates are strictly additive: existing columns and data are never dropped, renamed, or changed. Startup logs report each column added, e.g. <font name='Courier'>[crvault] schema: added column users.license_expiration DATE</font> (view with <font name='Courier'>docker compose logs web</font>). Upgrading to exactly v1.6.0 is the exception: that release needs <font name='Courier'>crvault_add_user_license.sql</font> applied first, from the command line (section 8, Method B), or the web container will not start."))
+st.append(NOTE("<b>Upgrading to v1.8.0 or later from an older version.</b> First add a <font name='Courier'>DB_APP_PASSWORD</font> line to .env: a new strong password, different from DB_PASSWORD (generate one with <font name='Courier'>python3 -c \"import secrets; print(secrets.token_urlsafe(24))\"</font>). Then rebuild as usual. On the first start, a one-time <font name='Courier'>db-init</font> step creates the app's own unprivileged database account and hands it the existing tables; the web container waits for it and won't start if it fails (<font name='Courier'>docker compose logs db-init</font> says why). Existing upload and backup volumes are handed to the app's unprivileged user automatically. Your data is not changed."))
 st.append(P("6. Uninstalling",h1)); st.append(HR())
 st.append(WARN("Download a full backup first \u2014 this is your only copy of the data."))
 st.append(CODE("cd /opt/crvault      # or C:\\C&R\ndocker compose down -v\n# then delete the application folder"))
@@ -310,7 +312,9 @@ st.append(PageBreak())
 # 7 File structure
 st.append(P("7. File Structure Reference",h1)); st.append(HR())
 st.append(mktable([["File / Directory","Description"],
-["docker-compose.yml","Defines the web + db services (restart: unless-stopped). Edit ports/volumes here."],
+["docker-compose.yml","Defines the db, db-init and web services (restart: unless-stopped) and the pgdata, uploads and backups volumes. Port: CRVAULT_PUBLISH in .env."],
+["docker-entrypoint.sh","Container start-up: prepares the data volumes and TLS files, then runs the app as the unprivileged crvault user (v1.8.0+)."],
+["db/app-role.sql, db/init-app-role.sh","Run by db-init on every start: create/update the app's unprivileged database account and give it the app's tables (v1.8.0+)."],
 ["Dockerfile","Builds the web container image."],
 ["requirements.txt","Python dependencies. Changing it requires a rebuild."],
 [".env","Your credentials (passwords, SECRET_KEY). Never commit."],

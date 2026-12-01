@@ -7,6 +7,84 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.8.0] - 2026-12-01
+
+### Upgrading (read first)
+1. Download a Full Backup (Settings -> Backup & Restore).
+2. **Add `DB_APP_PASSWORD` to `.env`**: a new strong password, at least 16
+   characters, different from `DB_PASSWORD`:
+   `python3 -c "import secrets; print(secrets.token_urlsafe(24))"`.
+   Without it, `docker compose` stops with "required variable
+   DB_APP_PASSWORD is missing a value".
+3. `git pull` (or copy the new files), then `docker compose up -d --build`.
+   On first start, the new `db-init` step creates the app's database account
+   and hands it the existing tables, and the web container hands the
+   existing data volumes to its unprivileged user. Your data is not changed.
+   If the web app doesn't come up, `docker compose logs db-init` says why.
+4. `docker image prune` to remove the previous image.
+
+Existing sessions stay signed in. Scripts that POST to C&R Vault must now
+send an `Origin` header matching the server address (browsers always do).
+
+### Security
+- **Dependencies updated.** pip-audit reported 138 known vulnerabilities in
+  the pinned packages; there are now none. FastAPI 0.165 / Starlette 1.10,
+  Jinja2 3.1.6, python-multipart 0.0.34, Pillow 13.0, WeasyPrint 70.0,
+  python-dotenv 1.2.4, Uvicorn 0.55, SQLAlchemy 2.0.58, psycopg2 2.9.13,
+  bcrypt 4.3.0; pip is upgraded in the image. python-jose (and its ecdsa and
+  pyasn1 dependencies) was replaced by PyJWT. Unused alembic, aiofiles and
+  httpx were removed.
+- **The app no longer has database superuser rights.** It connects as a new
+  role, `crvault_app`, with no superuser, create-database or create-role
+  rights, which owns the app's tables. The superuser password is given only
+  to the database containers. Before, a compromised web app could have used
+  superuser-only features (such as `COPY ... TO PROGRAM`) to run commands in
+  the database container.
+- **The app runs as an unprivileged user** (`crvault`, UID 10001) inside its
+  container instead of root. A new entrypoint prepares the data volumes and
+  TLS files as root, then drops privileges.
+- **Cross-site request protection.** Every state-changing request must come
+  from a C&R Vault page (checked via the `Origin`/`Referer` header). This
+  closes the gap left by SameSite cookies, under which other services on the
+  same host or LAN address count as the same site.
+- **Sessions can be revoked.** Changing your password signs you out on every
+  other browser and device, and the profile page has a new "Sign out other
+  sessions" button. An admin password reset or role change signs that user
+  out everywhere. Logging out on one device still leaves your others signed
+  in.
+- **Changing your password requires your current password.** A refused
+  attempt saves nothing and is recorded in the audit log.
+- **Placeholder secrets are refused.** The `SECRET_KEY` check missed the
+  placeholder actually shipped in `.env.example`; every documented
+  placeholder is now rejected. The first admin account is not created from a
+  missing or placeholder `ADMIN_PASSWORD`, and the log warns about any
+  account still using a well-known default password.
+
+### Changed
+- **Restores are safe to try.** Before every restore the current database is
+  saved automatically (the newest five are kept and can be downloaded from
+  the Backup page). The backup runs as one transaction, so a file with any
+  error changes nothing. Audit entries newer than the backup are carried
+  over, and the result is shown on the Backup page and in the audit log.
+  A full restore extracts files only after the database restore succeeds.
+  Previously restores ignored errors, so a bad file could leave the database
+  half-restored.
+- SQL patches also run as one transaction: a failing patch changes nothing.
+- Backup and snapshot downloads are recorded in the audit log.
+- New `backups` Docker volume for the automatic pre-restore snapshots.
+
+### Fixed
+- **Restores of the app's own backups would have failed under the new safe
+  restore.** The image's pg_dump (17, from Debian) wrote a setting the
+  PostgreSQL 16 server rejects; the old restore ignored the error. The image
+  now installs the PostgreSQL 16 client tools to match the server, and
+  restoring backups made before 1.8.0 skips that line (and the superuser
+  `OWNER TO` lines, so the app role ends up owning the restored tables).
+- The Backup page's notes said you would be sent to the login page after a
+  restore, and that a failed SQL patch was rolled back (it wasn't, before).
+
+---
+
 ## [1.7.6] - 2026-11-30
 
 ### Security
