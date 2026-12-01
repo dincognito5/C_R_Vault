@@ -84,3 +84,14 @@ def test_backup_downloads_are_admin_only(login, app_client):
     for path in ("/settings/backup", "/settings/backup/database", "/settings/backup/full",
                  "/settings/backup/snapshot/pre-restore_20261130_101500.sql"):
         assert writer.get(path).status_code == 403, path
+
+
+def test_restore_drops_only_the_known_harmless_line(tmp_path):
+    dump = tmp_path / "d.sql"
+    dump.write_bytes(b"SET statement_timeout = 0;\r\nSET transaction_timeout = 0;\nSET transaction_timeout = 5;\n"
+                     b"CREATE TABLE t (x text);\nINSERT INTO t VALUES ('SET transaction_timeout = 0;');\n")
+    assert main._make_restorable(dump) == 1
+    text = dump.read_bytes()
+    assert b"SET transaction_timeout = 0;\n" not in text.replace(b"'SET transaction_timeout = 0;'", b"")
+    assert b"SET transaction_timeout = 5;" in text          # non-default value kept
+    assert b"VALUES ('SET transaction_timeout = 0;')" in text  # data untouched

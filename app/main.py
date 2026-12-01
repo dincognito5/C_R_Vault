@@ -2023,6 +2023,23 @@ def _record_restore(action: str, username: str, ip: str, detail: str) -> None:
         db.commit()
 
 
+# Lines newer pg_dump versions write that an older server rejects, and that
+# are safe to drop because they only restate the default. Backups made while
+# the image had pg_dump 17 (server 16) contain "SET transaction_timeout = 0;".
+DROPPABLE_DUMP_LINES = {b"SET transaction_timeout = 0;"}
+
+
+def _make_restorable(sql_path: Path) -> int:
+    """Remove DROPPABLE_DUMP_LINES from a dump in place; return how many were removed."""
+    data = sql_path.read_bytes()
+    lines = data.split(b"\n")
+    kept = [l for l in lines if l.rstrip(b"\r") not in DROPPABLE_DUMP_LINES]
+    removed = len(lines) - len(kept)
+    if removed:
+        sql_path.write_bytes(b"\n".join(kept))
+    return removed
+
+
 def _first_error(stderr: str) -> str:
     line = next((l for l in stderr.splitlines() if "ERROR" in l), stderr.strip()[:300])
     return line[:300]
@@ -2049,6 +2066,10 @@ def _run_restore(sql_path: Path, *, source: str, username: str, ip: str,
                              f"first, so nothing was changed. {e}")
         _write_restore_status(status)
         return status
+
+    dropped = _make_restorable(sql_path)
+    if dropped:
+        log.warning("RESTORE: removed %d version-specific line(s) the server would reject", dropped)
 
     audit_rows = _export_audit_rows()
     try:
