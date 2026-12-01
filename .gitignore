@@ -12,6 +12,8 @@ ssl/*
 # migrations are kept out too; they are shipped in release zips only.
 *.sql
 *.dump
+# ...except the database role setup, which is code, not data.
+!db/app-role.sql
 
 # Backups and release packages (database dumps, full backups with photos)
 *.zip
