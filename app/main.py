@@ -27,7 +27,12 @@ Security model:
 # https://polyformproject.org/licenses/noncommercial/1.0.0
 
 import asyncio
+import json
+import logging
 import os
+import re
+import threading
+import time
 from contextlib import asynccontextmanager
 import uuid
 import shutil
@@ -449,36 +454,6 @@ def flash(request: Request, message: str, category: str = "info"):
 
 # ── Auth Routes ───────────────────────────────────────────────────────────────
 
-
-def do_restore(sql_path, dbuser, dbname, dbpass, dbhost):
-    """Run psql to restore a database from a SQL file.
-
-    This function is defined at module level (not inside the route handler)
-    because ProcessPoolExecutor requires picklable callables. Locally-defined
-    functions cannot be pickled across process boundaries.
-
-    Args:
-        sql_path: Absolute path to the temporary .sql file on disk.
-        dbuser:   PostgreSQL username.
-        dbname:   PostgreSQL database name.
-        dbpass:   PostgreSQL password (injected into PGPASSWORD env var).
-        dbhost:   PostgreSQL host (typically "db" within Docker network).
-
-    Returns:
-        Tuple of (returncode, stdout[:500], stderr[:500]).
-    """
-    import subprocess
-    import os
-    env = os.environ.copy()
-    env["PGPASSWORD"] = dbpass
-    result = subprocess.run(
-        ["psql", "-h", dbhost, "-U", dbuser, "-d", dbname,
-         "-f", sql_path, "-v", "ON_ERROR_STOP=0"],
-        capture_output=True,
-        env=env,
-        timeout=120,
-    )
-    return result.returncode, result.stdout.decode()[:500], result.stderr.decode()[:500]
 
 
 @app.get("/login", response_class=HTMLResponse)
@@ -1928,12 +1903,198 @@ def report_share_list(
 
 
 # ── Backup & Restore ─────────────────────────────────────────────────────────
+#
+# Restores are designed so a bad backup file can't leave the database broken:
+#   1. The current database is saved first (BACKUP_DIR/pre-restore_*.sql; the
+#      newest PRE_RESTORE_KEEP are kept and can be downloaded from the page).
+#   2. psql runs the file as ONE transaction with ON_ERROR_STOP=1: either the
+#      whole restore applies, or nothing changes.
+#   3. Audit entries newer than the restored backup are carried over, so a
+#      restore can't erase the record of what happened in between.
+#   4. Missing tables/columns are added afterwards (init_db), so restoring a
+#      backup from an older version doesn't break the running app.
+#   5. The outcome is recorded in the audit log and shown on the Backup page.
+
+BACKUP_DIR = Path(os.getenv("BACKUP_DIR", "/app/backups"))
+PRE_RESTORE_KEEP = 5
+RESTORE_STATUS_FILE = "last_restore.json"
+SNAPSHOT_NAME_RE = re.compile(r"^pre-restore_\d{8}_\d{6}\.sql$")
+
 
 def _pg_env():
     """Return env with PGPASSWORD set for pg_dump / psql."""
     e = os.environ.copy()
     e["PGPASSWORD"] = os.getenv("DB_PASSWORD", "")
     return e
+
+
+def _pg_conn_args() -> list:
+    """psql / pg_dump connection arguments from the environment."""
+    return ["-h", os.getenv("DB_HOST", "db"), "-U", os.getenv("DB_USER", "crvault"),
+            "-d", os.getenv("DB_NAME", "crvault")]
+
+
+def _pg_dump_bytes() -> bytes:
+    """Return a plain-SQL dump of the database (raises RuntimeError on failure).
+
+    --clean/--if-exists make the dump replace existing tables when restored;
+    --no-owner/--no-privileges keep it restorable by whichever database role
+    the app uses, rather than tying it to the role that made it.
+    """
+    try:
+        result = subprocess.run(
+            ["pg_dump", *_pg_conn_args(), "--clean", "--if-exists",
+             "--no-owner", "--no-privileges"],
+            capture_output=True, env=_pg_env(), timeout=300)
+    except FileNotFoundError:
+        raise RuntimeError("pg_dump not found. Install postgresql-client in the container.")
+    if result.returncode != 0:
+        raise RuntimeError(f"pg_dump failed: {result.stderr.decode(errors='replace')[:500]}")
+    return result.stdout
+
+
+def _read_restore_status() -> Optional[dict]:
+    """The outcome of the most recent restore, or None."""
+    try:
+        return json.loads((BACKUP_DIR / RESTORE_STATUS_FILE).read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+
+def _write_restore_status(status: dict) -> None:
+    try:
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        (BACKUP_DIR / RESTORE_STATUS_FILE).write_text(json.dumps(status, indent=2), encoding="utf-8")
+    except Exception as e:
+        print(f"[crvault] restore: could not write status file: {e}", flush=True)
+
+
+def _list_snapshots() -> list:
+    """Pre-restore snapshots, newest first, as (name, size_bytes)."""
+    if not BACKUP_DIR.exists():
+        return []
+    snaps = sorted((p for p in BACKUP_DIR.glob("pre-restore_*.sql")
+                    if SNAPSHOT_NAME_RE.match(p.name)), reverse=True)
+    return [(p.name, p.stat().st_size) for p in snaps]
+
+
+def _snapshot_database() -> Path:
+    """Save the current database to BACKUP_DIR and prune old snapshots."""
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    path = BACKUP_DIR / f"pre-restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sql"
+    path.write_bytes(_pg_dump_bytes())
+    for name, _ in _list_snapshots()[PRE_RESTORE_KEEP:]:
+        (BACKUP_DIR / name).unlink(missing_ok=True)
+    return path
+
+
+AUDIT_FIELDS = ("timestamp", "username", "action", "entity_type", "entity_id",
+                "detail", "ip_address")
+
+
+def _export_audit_rows() -> list:
+    """Copy of the current audit log (to carry newer entries across a restore)."""
+    from app.database import SessionLocal
+    try:
+        with SessionLocal() as db:
+            return [{f: getattr(a, f) for f in AUDIT_FIELDS}
+                    for a in db.query(AuditLog).order_by(AuditLog.id)]
+    except Exception:
+        return []  # e.g. an install so old it has no audit_log table yet
+
+
+def _merge_audit_rows(rows: list) -> int:
+    """Re-add audit entries newer than anything in the restored audit log."""
+    from app.database import SessionLocal
+    from sqlalchemy import func
+    with SessionLocal() as db:
+        latest = db.query(func.max(AuditLog.timestamp)).scalar()
+        newer = [r for r in rows if r["timestamp"] and (latest is None or r["timestamp"] > latest)]
+        db.add_all(AuditLog(**r) for r in newer)
+        db.commit()
+        return len(newer)
+
+
+def _record_restore(action: str, username: str, ip: str, detail: str) -> None:
+    from app.database import SessionLocal
+    with SessionLocal() as db:
+        db.add(AuditLog(username=username, action=action, entity_type="backup",
+                        detail=detail[:1000], ip_address=ip))
+        db.commit()
+
+
+def _first_error(stderr: str) -> str:
+    line = next((l for l in stderr.splitlines() if "ERROR" in l), stderr.strip()[:300])
+    return line[:300]
+
+
+def _run_restore(sql_path: Path, *, source: str, username: str, ip: str,
+                 zip_path: Optional[Path] = None, log=None) -> dict:
+    """Restore the database from `sql_path` safely (see the section comment).
+
+    If `zip_path` is given (a full backup), its uploaded files are extracted
+    only after the database restore succeeded. Returns the status dict that
+    is also written to the status file.
+    """
+    from app.database import engine
+    log = log or logging.getLogger("restore")
+    status = {"started": datetime.now().isoformat(timespec="seconds"),
+              "source": source, "by": username, "ok": False}
+
+    try:
+        snapshot = _snapshot_database()
+        status["pre_restore_backup"] = snapshot.name
+    except Exception as e:
+        status["message"] = ("Restore NOT run: the current database could not be backed up "
+                             f"first, so nothing was changed. {e}")
+        _write_restore_status(status)
+        return status
+
+    audit_rows = _export_audit_rows()
+    try:
+        engine.dispose(close=True)
+    except Exception as e:
+        log.warning("RESTORE: pool dispose error: %s", e)
+
+    try:
+        result = subprocess.run(
+            ["psql", *_pg_conn_args(), "--single-transaction", "-v", "ON_ERROR_STOP=1",
+             "-f", str(sql_path)],
+            capture_output=True, env=_pg_env(), timeout=600)
+        ok, err = result.returncode == 0, _first_error(result.stderr.decode(errors="replace"))
+    except subprocess.TimeoutExpired:
+        ok, err = False, "psql timed out after 10 minutes"
+
+    if not ok:
+        status["message"] = ("Restore failed and was rolled back; the database is unchanged. "
+                             f"{err}")
+        try:
+            _record_restore("restore_failed", username, ip, f"Restore from {source} failed: {err}")
+        except Exception as e:
+            log.warning("RESTORE: could not audit failure: %s", e)
+        _write_restore_status(status)
+        return status
+
+    init_db()  # add any tables/columns this version expects but the backup lacks
+    try:
+        carried = _merge_audit_rows(audit_rows)
+    except Exception as e:
+        carried = 0
+        log.warning("RESTORE: could not carry audit entries over: %s", e)
+
+    files_note = ""
+    if zip_path is not None:
+        with zipfile.ZipFile(zip_path) as zf:
+            extracted, skipped = _extract_backup_uploads(zf, UPLOAD_DIR, log)
+        files_note = f"; {extracted} files restored" + (f", {skipped} unsafe entries skipped" if skipped else "")
+
+    detail = (f"Restored from {source}; previous database saved as {snapshot.name}; "
+              f"{carried} newer audit entries kept{files_note}")
+    _record_restore("restore", username, ip, detail)
+    status.update(ok=True, message=detail,
+                  finished=datetime.now().isoformat(timespec="seconds"))
+    _write_restore_status(status)
+    return status
 
 
 @app.get("/settings/backup")
@@ -1948,180 +2109,81 @@ def backup_page(
     if user.role != "admin":
         raise HTTPException(status_code=403)
     return templates.TemplateResponse(request, "settings_backup.html", {
-        "request": request, "user": user, "msg": msg, "error": error
+        "request": request, "user": user, "msg": msg, "error": error,
+        "last_restore": _read_restore_status(),
+        "snapshots": _list_snapshots(),
     })
 
 
-@app.get("/settings/backup/database")
-def backup_database(
-    user: User = Depends(get_current_user),
-):
-    """Stream a pg_dump SQL backup."""
+@app.get("/settings/backup/snapshot/{name}")
+def download_snapshot(name: str, request: Request, db: Session = Depends(get_db),
+                      user: User = Depends(get_current_user)):
+    """Download one of the automatic pre-restore snapshots (admin only)."""
     if user.role != "admin":
         raise HTTPException(status_code=403)
+    if not SNAPSHOT_NAME_RE.match(name):
+        raise HTTPException(status_code=404)
+    path = _contained_path(BACKUP_DIR, name)
+    if path is None or not path.exists():
+        raise HTTPException(status_code=404)
+    write_audit(db, username=user.username, action="export", entity_type="backup",
+                detail=f"Downloaded pre-restore snapshot {name}", request=request)
+    db.commit()
+    return FileResponse(str(path), media_type="application/sql", filename=name)
 
-    host = os.getenv("DB_HOST", "db")
-    dbname = os.getenv("DB_NAME", "crvault")
-    dbuser = os.getenv("DB_USER", "crvault")
 
+@app.get("/settings/backup/database")
+def backup_database(request: Request, db: Session = Depends(get_db),
+                    user: User = Depends(get_current_user)):
+    """Download a pg_dump SQL backup (admin only)."""
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
     try:
-        result = subprocess.run(
-                ["pg_dump", "-h", host, "-U", dbuser, "-d", dbname,
-                 "--clean", "--if-exists"],
-                capture_output=True, env=_pg_env(), timeout=120
-            )
-        if result.returncode != 0:
-            raise HTTPException(status_code=500,
-                detail=f"pg_dump failed: {result.stderr.decode()}")
-    except FileNotFoundError:
-        raise HTTPException(status_code=500,
-            detail="pg_dump not found. Install postgresql-client in the container.")
-
+        dump = _pg_dump_bytes()
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    write_audit(db, username=user.username, action="export", entity_type="backup",
+                detail="Downloaded database backup", request=request)
+    db.commit()
     return Response(
-        content=result.stdout,
+        content=dump,
         media_type="application/sql",
         headers={"Content-Disposition": f'attachment; filename="crvault_db_{ts}.sql"'}
     )
 
 
 @app.get("/settings/backup/full")
-def backup_full(
-    user: User = Depends(get_current_user),
-):
-    """Stream a zip containing the SQL dump + all uploaded files."""
+def backup_full(request: Request, db: Session = Depends(get_db),
+                user: User = Depends(get_current_user)):
+    """Download a zip of the SQL dump plus all uploaded files (admin only)."""
     if user.role != "admin":
         raise HTTPException(status_code=403)
-
-    host = os.getenv("DB_HOST", "db")
-    dbname = os.getenv("DB_NAME", "crvault")
-    dbuser = os.getenv("DB_USER", "crvault")
-
     try:
-        result = subprocess.run(
-                ["pg_dump", "-h", host, "-U", dbuser, "-d", dbname,
-                 "--clean", "--if-exists"],
-                capture_output=True, env=_pg_env(), timeout=120
-            )
-        if result.returncode != 0:
-            raise HTTPException(status_code=500,
-                detail=f"pg_dump failed: {result.stderr.decode()}")
-    except FileNotFoundError:
-        raise HTTPException(status_code=500,
-            detail="pg_dump not found.")
+        dump = _pg_dump_bytes()
+    except RuntimeError as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        ts_str = datetime.now().strftime("%Y%m%d_%H%M%S")
-        zf.writestr(f"crvault_db_{ts_str}.sql", result.stdout)
+        zf.writestr(f"crvault_db_{ts}.sql", dump)
         if UPLOAD_DIR.exists():
             for f in UPLOAD_DIR.rglob("*"):
                 if f.is_file():
                     zf.write(f, Path("uploads") / f.relative_to(UPLOAD_DIR))
 
-    buf.seek(0)
-    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    write_audit(db, username=user.username, action="export", entity_type="backup",
+                detail="Downloaded full backup (database + files)", request=request)
+    db.commit()
     return Response(
-        content=buf.read(),
+        content=buf.getvalue(),
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="crvault_full_{ts}.zip"'}
     )
 
 
-
-@app.post("/settings/backup/restore")
-async def restore_database(
-    request: Request,
-    user: User = Depends(get_current_user),
-):
-    """Restore the database from an uploaded .sql file.
-
-    The file is written to a temporary path and then processed by a
-    background daemon thread so the HTTP response is returned immediately.
-    The thread disposes the SQLAlchemy connection pool, runs psql, and
-    deletes the temp file when done. The browser auto-redirects to the
-    main page after 8 seconds.
-    """
-    import threading
-
-    if user.role != "admin":
-        raise HTTPException(status_code=403)
-
-    form = await request.form()
-    confirm = form.get("confirm", "")
-    sql_file = form.get("sql_file")
-
-    if confirm != "RESTORE":
-        return RedirectResponse(url="/settings/backup?error=You+must+type+RESTORE+to+confirm", status_code=302)
-
-    if not sql_file or not hasattr(sql_file, "filename") or not sql_file.filename.endswith(".sql"):
-        return RedirectResponse(url="/settings/backup?error=Only+.sql+files+are+accepted", status_code=302)
-
-    contents = await sql_file.read()
-
-    # Write to temp file that the background thread will read and delete
-    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".sql")
-    os.write(tmp_fd, contents)
-    os.close(tmp_fd)
-
-    dbuser = os.getenv("DB_USER", "crvault")
-    dbname = os.getenv("DB_NAME", "crvault")
-    dbpass = os.getenv("DB_PASSWORD", "")
-    dbhost = os.getenv("DB_HOST", "db")
-
-    def background_restore(sql_path):
-        """Run psql to restore the database in a background daemon thread.
-
-        Sleeps 1 second first to ensure the HTTP response is flushed before
-        the connection pool is disposed. All exceptions are caught and logged
-        so a restore failure never crashes the web process.
-
-        Args:
-            sql_path: Absolute path to the temporary .sql file on disk.
-        """
-        import logging
-        import subprocess
-        import time
-        bg_log = logging.getLogger("restore")
-
-        # Brief pause so the success page reaches the browser before
-        # we dispose the connection pool and run psql
-        time.sleep(1)
-
-        try:
-            from app.database import engine
-            engine.dispose(close=True)
-        except Exception as e:
-            bg_log.warning("RESTORE: pool dispose error: %s", e)
-
-        env = os.environ.copy()
-        env["PGPASSWORD"] = dbpass
-
-        try:
-            result = subprocess.run(
-                ["psql", "-h", dbhost, "-U", dbuser, "-d", dbname,
-                 "-f", sql_path, "-v", "ON_ERROR_STOP=0"],
-                capture_output=True,
-                env=env,
-                timeout=120,
-            )
-            bg_log.warning(
-                "RESTORE: psql finished, exit=%d stderr=%s",
-                result.returncode,
-                result.stderr.decode()[:200],
-            )
-        except Exception as e:
-            bg_log.warning("RESTORE: psql exception: %s", e)
-        finally:
-            try:
-                os.unlink(sql_path)
-            except Exception:
-                pass
-
-    # Fire and forget — return response immediately
-    t = threading.Thread(target=background_restore, args=(tmp_path,), daemon=True)
-    t.start()
-    return HTMLResponse(content="""<!DOCTYPE html>
+RESTORE_STARTED_PAGE = """<!DOCTYPE html>
 <html>
 <head>
     <meta charset="UTF-8">
@@ -2130,26 +2192,74 @@ async def restore_database(
         body{background:#0e0f11;color:#dde1ec;font-family:sans-serif;
              display:flex;align-items:center;justify-content:center;min-height:100vh;}
         .box{background:#16181d;border:1px solid #2a2d38;border-radius:8px;
-             padding:40px;text-align:center;max-width:420px;}
+             padding:40px;text-align:center;max-width:460px;}
         .title{color:#3a9c5c;font-size:24px;margin-bottom:12px;}
         .sub{color:#6b7280;font-size:14px;line-height:1.8;}
         a{color:#c8922a;}
     </style>
     <script>
-        setTimeout(function(){ window.location.href = '/'; }, 8000);
+        setTimeout(function(){ window.location.href = '/'; }, 10000);
     </script>
 </head>
 <body>
     <div class="box">
         <div class="title">&#10003; Restore Started</div>
         <p class="sub">
-            The database is being restored in the background.<br><br>
-            You will be redirected to login in a few seconds.<br><br>
+            The current database is being saved first, then the backup is restored
+            in the background. If anything goes wrong, nothing is changed.<br><br>
+            Redirecting to the main page in a few seconds. The result is shown on
+            <a href="/settings/backup">Settings &rarr; Backup &amp; Restore</a>.<br><br>
             <a href="/">Click here if not redirected</a>
         </p>
     </div>
 </body>
-</html>""", status_code=200)
+</html>"""
+
+
+def _start_background_restore(target, *args) -> HTMLResponse:
+    threading.Thread(target=target, args=args, daemon=True).start()
+    return HTMLResponse(content=RESTORE_STARTED_PAGE, status_code=200)
+
+
+@app.post("/settings/backup/restore")
+async def restore_database(
+    request: Request,
+    user: User = Depends(get_current_user),
+):
+    """Restore the database from an uploaded .sql file (admin only).
+
+    The upload is saved to a temporary file and restored by a background
+    thread (_run_restore), so the response returns immediately.
+    """
+    if user.role != "admin":
+        raise HTTPException(status_code=403)
+
+    form = await request.form()
+    sql_file = form.get("sql_file")
+    if form.get("confirm", "") != "RESTORE":
+        return RedirectResponse(url="/settings/backup?error=You+must+type+RESTORE+to+confirm", status_code=302)
+    if not sql_file or not hasattr(sql_file, "filename") or not sql_file.filename.endswith(".sql"):
+        return RedirectResponse(url="/settings/backup?error=Only+.sql+files+are+accepted", status_code=302)
+
+    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".sql")
+    with os.fdopen(tmp_fd, "wb") as out:
+        out.write(await sql_file.read())
+
+    username, ip, source = user.username, _client_ip(request), f"'{sql_file.filename}'"
+
+    def background(path):
+        time.sleep(1)  # let the response reach the browser first
+        try:
+            _run_restore(Path(path), source=source, username=username, ip=ip)
+        except Exception as e:
+            logging.getLogger("restore").warning("RESTORE: unexpected error: %s", e)
+            _write_restore_status({"ok": False, "source": source, "by": username,
+                                   "started": datetime.now().isoformat(timespec="seconds"),
+                                   "message": f"Restore failed unexpectedly: {e}"})
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+    return _start_background_restore(background, tmp_path)
 
 
 def _extract_backup_uploads(zf: zipfile.ZipFile, upload_dir: Path, log=None):
@@ -2183,124 +2293,53 @@ async def restore_full(
     request: Request,
     user: User = Depends(get_current_user),
 ):
-    """Restore from a full .zip backup (database + uploaded files)."""
+    """Restore from a full .zip backup: database first, then uploaded files (admin only)."""
     if user.role != "admin":
         raise HTTPException(status_code=403)
 
     form = await request.form()
-    confirm = form.get("confirm", "")
     zip_file = form.get("zip_file")
-
-    if confirm != "RESTORE":
+    if form.get("confirm", "") != "RESTORE":
         return RedirectResponse(url="/settings/backup?error=You+must+type+RESTORE+to+confirm", status_code=302)
-
     if not zip_file or not hasattr(zip_file, "filename") or not zip_file.filename.endswith(".zip"):
         return RedirectResponse(url="/settings/backup?error=Only+.zip+files+are+accepted", status_code=302)
 
     contents = await zip_file.read()
     if len(contents) > 2 * 1024 * 1024 * 1024:  # 2 GB limit
         return RedirectResponse(url="/settings/backup?error=File+too+large+(2+GB+max)", status_code=302)
+    try:
+        with zipfile.ZipFile(io.BytesIO(contents)) as zf:
+            sql_names = [n for n in zf.namelist() if n.endswith(".sql")]
+    except zipfile.BadZipFile:
+        return RedirectResponse(url="/settings/backup?error=Not+a+valid+zip+file", status_code=302)
+    if not sql_names:
+        return RedirectResponse(url="/settings/backup?error=No+.sql+database+backup+found+in+the+zip", status_code=302)
 
-    # Write zip to temp file
-    tmp_fd, tmp_path = tempfile.mkstemp(suffix=".zip")
-    os.write(tmp_fd, contents)
-    os.close(tmp_fd)
+    tmp_fd, zip_path = tempfile.mkstemp(suffix=".zip")
+    with os.fdopen(tmp_fd, "wb") as out:
+        out.write(contents)
 
-    dbuser = os.getenv("DB_USER", "crvault")
-    dbname = os.getenv("DB_NAME", "crvault")
-    dbpass = os.getenv("DB_PASSWORD", "")
-    dbhost = os.getenv("DB_HOST", "db")
-    upload_dir = UPLOAD_DIR
+    username, ip, source = user.username, _client_ip(request), f"full backup '{zip_file.filename}'"
 
-    def background_restore_full(zip_path):
-        import logging, subprocess, time
+    def background(zpath):
         log = logging.getLogger("restore")
-        log.warning("RESTORE FULL: background thread started")
-        time.sleep(1)
-
+        time.sleep(1)  # let the response reach the browser first
+        sql_fd, sql_path = tempfile.mkstemp(suffix=".sql")
         try:
-            # Extract SQL and files from zip
-            with zipfile.ZipFile(zip_path, 'r') as zf:
-                names = zf.namelist()
-                # Find the .sql file
-                sql_names = [n for n in names if n.endswith('.sql')]
-                if not sql_names:
-                    log.warning("RESTORE FULL: no .sql file found in zip")
-                    return
-                sql_name = sql_names[0]
-
-                # Write SQL to temp file
-                sql_fd, sql_path = tempfile.mkstemp(suffix=".sql")
-                os.write(sql_fd, zf.read(sql_name))
-                os.close(sql_fd)
-
-                upload_count, skipped = _extract_backup_uploads(zf, upload_dir, log)
-                log.warning("RESTORE FULL: extracted %d upload files (%d unsafe entries skipped)",
-                            upload_count, skipped)
-
-            # Dispose pool then run psql
-            try:
-                from app.database import engine
-                engine.dispose(close=True)
-            except Exception as e:
-                log.warning("RESTORE FULL: dispose error: %s", e)
-
-            env = os.environ.copy()
-            env["PGPASSWORD"] = dbpass
-            result = subprocess.run(
-                ["psql", "-h", dbhost, "-U", dbuser, "-d", dbname,
-                 "-f", sql_path, "-v", "ON_ERROR_STOP=0"],
-                capture_output=True, env=env, timeout=120,
-            )
-            log.warning("RESTORE FULL: psql done, exit=%d", result.returncode)
-            if result.stderr:
-                log.warning("RESTORE FULL: stderr=%s", result.stderr.decode()[:200])
-
+            with zipfile.ZipFile(zpath) as zf, os.fdopen(sql_fd, "wb") as out:
+                out.write(zf.read(sql_names[0]))
+            _run_restore(Path(sql_path), source=source, username=username, ip=ip,
+                         zip_path=Path(zpath), log=log)
         except Exception as e:
-            log.warning("RESTORE FULL: exception: %s", e)
+            log.warning("RESTORE FULL: unexpected error: %s", e)
+            _write_restore_status({"ok": False, "source": source, "by": username,
+                                   "started": datetime.now().isoformat(timespec="seconds"),
+                                   "message": f"Restore failed unexpectedly: {e}"})
         finally:
-            try:
-                os.unlink(zip_path)
-            except Exception:
-                pass
-            try:
-                os.unlink(sql_path)
-            except Exception:
-                pass
+            Path(zpath).unlink(missing_ok=True)
+            Path(sql_path).unlink(missing_ok=True)
 
-    import threading
-    t = threading.Thread(target=background_restore_full, args=(tmp_path,), daemon=True)
-    t.start()
-
-    return HTMLResponse(content="""<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <title>Restoring...</title>
-    <style>
-        body{background:#0e0f11;color:#dde1ec;font-family:sans-serif;
-             display:flex;align-items:center;justify-content:center;min-height:100vh;}
-        .box{background:#16181d;border:1px solid #2a2d38;border-radius:8px;
-             padding:40px;text-align:center;max-width:420px;}
-        .title{color:#3a9c5c;font-size:24px;margin-bottom:12px;}
-        .sub{color:#6b7280;font-size:14px;line-height:1.8;}
-        a{color:#c8922a;}
-    </style>
-    <script>
-        setTimeout(function(){ window.location.href = '/'; }, 10000);
-    </script>
-</head>
-<body>
-    <div class="box">
-        <div class="title">&#10003; Full Restore Started</div>
-        <p class="sub">
-            The database and files are being restored in the background.<br><br>
-            Redirecting to the main page in a few seconds&hellip;<br><br>
-            <a href="/">Click here if not redirected</a>
-        </p>
-    </div>
-</body>
-</html>""", status_code=200)
+    return _start_background_restore(background, zip_path)
 
 
 
@@ -2544,7 +2583,7 @@ async def patch_database(
     try:
         result = subprocess.run(
             ["psql", "-h", dbhost, "-U", dbuser, "-d", dbname,
-             "-f", tmp_path, "-v", "ON_ERROR_STOP=1"],
+             "--single-transaction", "-f", tmp_path, "-v", "ON_ERROR_STOP=1"],
             capture_output=True,
             env=env,
             timeout=120,

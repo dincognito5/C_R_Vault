@@ -38,11 +38,15 @@ services:
       ADMIN_USERNAME: ${ADMIN_USERNAME}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD}
       UPLOAD_DIR: /app/uploads
+      BACKUP_DIR: /app/backups
       HTTPS: "${HTTPS}"
       # Only set if C&R Vault sits behind a reverse proxy (see .env.example).
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
     volumes:
       - uploads:/app/uploads
+      # Automatic pre-restore database snapshots (kept apart from uploads so
+      # they never end up inside full backups).
+      - backups:/app/backups
       # SSL certificate and key, read-only. Not baked into the image (see
       # .dockerignore). If ssl/ has no certificate, the app serves plain HTTP.
       # "z" lets the container read it on SELinux hosts such as RHEL; it is
@@ -55,3 +59,4 @@ services:
 volumes:
   pgdata:
   uploads:
+  backups:

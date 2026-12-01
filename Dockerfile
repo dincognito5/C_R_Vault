@@ -15,7 +15,7 @@ RUN pip install --no-cache-dir --upgrade pip \
 
 COPY . .
 
-RUN mkdir -p /app/uploads app/static/uploads
+RUN mkdir -p /app/uploads /app/backups app/static/uploads
 
 EXPOSE 8000
 

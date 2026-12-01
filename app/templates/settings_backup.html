@@ -13,6 +13,13 @@
 <div class="alert alert-error">{{ error }}</div>
 {% endif %}
 
+{% if last_restore %}
+<div class="alert {{ 'alert-success' if last_restore.ok else 'alert-error' }}">
+    <strong>Last restore ({{ last_restore.started | replace('T', ' ') }}, by {{ last_restore.by }}):</strong>
+    {{ 'Succeeded.' if last_restore.ok else 'Failed.' }} {{ last_restore.message }}
+</div>
+{% endif %}
+
 {# ── Export ── #}
 <div class="card mb-24">
     <div class="card-title" style="margin-bottom:10px;">Export / Download</div>
@@ -96,15 +103,35 @@
 
 </div>
 
-<div class="card">
+<div class="card mb-24">
     <div class="card-title" style="margin-bottom:10px;">Backup Notes</div>
     <ul style="font-size:13px; color:var(--muted); line-height:2; padding-left:20px;">
-        <li>Database backups contain all inventory records, users, FFLs, and individuals.</li>
+        <li>Database backups contain all inventory records, users, FFLs, individuals, and the audit log.</li>
         <li>Full backups (<code>.zip</code>) also include all uploaded photos, PDFs, and scans.</li>
-        <li>A restore runs in the background — you will be redirected to the main page automatically.</li>
-        <li>Always download a fresh backup before restoring.</li>
-        <li>After a restore, if you are logged out, log back in with your previous credentials.</li>
+        <li>Before every restore, the current database is saved automatically (below).</li>
+        <li>A restore is all-or-nothing: if the backup file has any error, nothing is changed.</li>
+        <li>Audit log entries newer than the backup are kept, so the history isn't lost.</li>
+        <li>A restore runs in the background and you return to the main page; the result appears at the top of this page.</li>
+        <li>After a restore, sign in with the accounts and passwords stored in that backup.</li>
     </ul>
+</div>
+
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom:6px;">Automatic Pre-Restore Backups</div>
+    <p class="text-muted" style="font-size:13px; line-height:1.6; margin-bottom:12px;">
+        The database as it was just before each restore (the newest five are kept).
+        To undo a restore, download one and restore it above.
+    </p>
+    {% if snapshots %}
+    <ul style="font-size:13px; line-height:2; padding-left:20px;">
+        {% for name, size in snapshots %}
+        <li><a href="/settings/backup/snapshot/{{ name }}" class="text-accent">{{ name }}</a>
+            <span class="text-muted">({{ (size / 1024) | round(1) }} KB)</span></li>
+        {% endfor %}
+    </ul>
+    {% else %}
+    <p class="text-muted" style="font-size:13px;">None yet.</p>
+    {% endif %}
 </div>
 
 
@@ -114,8 +141,9 @@
         Run a plain <code>.sql</code> file directly against the database — useful for
         targeted updates, value corrections, or one-off migrations.
         Unlike a full restore, this <strong>does not wipe existing data</strong>.
-        The file is run with <code>ON_ERROR_STOP=1</code> so any error halts execution
-        and the transaction is rolled back.
+        The file runs as a single transaction: if any statement fails, the whole patch
+        is rolled back and nothing changes. (A file with its own <code>BEGIN</code> /
+        <code>COMMIT</code> controls its own transactions instead.)
     </p>
     <form method="post" action="/settings/backup/patch" enctype="multipart/form-data">
         <div class="form-grid" style="grid-template-columns: 1fr 1fr; gap:14px; margin-bottom:14px;">
