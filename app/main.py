@@ -53,7 +53,8 @@ from app.database import get_db, init_db
 from app.models import Firearm, FFL, Individual, Attachment, User, FirearmType, AcquisitionType, DispositionType, FFLDirectory, FFLLicenseHistory, UserLicenseHistory, AuditLog
 from app.auth import (
     verify_password, hash_password, create_access_token,
-    get_current_user, ACCESS_TOKEN_EXPIRE_MINUTES
+    get_current_user, ACCESS_TOKEN_EXPIRE_MINUTES,
+    is_placeholder, MIN_PASSWORD_LENGTH,
 )
 from app.reports import generate_ad_record, generate_insurance_report, generate_firearm_summary
 
@@ -353,19 +354,54 @@ def startup():
     ADMIN_USERNAME and ADMIN_PASSWORD environment variables.
     """
     init_db()
-    # Create default admin user if the users table is empty
     db = next(get_db())
     try:
         if db.query(User).count() == 0:
+            # First start: create the admin account from ADMIN_PASSWORD, which
+            # must be set to a real password, never a placeholder. Refusing to
+            # start is safer than creating an admin with a publicly known
+            # password (the .env.example placeholder) or an empty one.
+            admin_password = os.getenv("ADMIN_PASSWORD", "")
+            if is_placeholder(admin_password) or len(admin_password) < MIN_PASSWORD_LENGTH:
+                raise RuntimeError(
+                    "ADMIN_PASSWORD in .env is missing, still the example placeholder, "
+                    f"or shorter than {MIN_PASSWORD_LENGTH} characters. Set a strong "
+                    "password for the first admin account and start again."
+                )
             admin = User(
-                username=os.getenv("ADMIN_USERNAME", "admin"),
-                hashed_password=hash_password(os.getenv("ADMIN_PASSWORD", "changeme")),
-                full_name="Administrator"
+                username=os.getenv("ADMIN_USERNAME") or "admin",
+                hashed_password=hash_password(admin_password),
+                full_name="Administrator",
+                role="admin",
             )
             db.add(admin)
             db.commit()
+        else:
+            _warn_about_weak_passwords(db)
     finally:
         db.close()
+
+
+# Passwords that must never stay in use: documented placeholders and the
+# obvious defaults. Checked at startup (bcrypt makes this a few hundred ms per
+# user, which is fine for a handful of accounts).
+KNOWN_WEAK_PASSWORDS = (
+    "change_me_strong_password", "change_me_use_a_strong_password", "changeme",
+    "admin", "admin_password", "password", "password123",
+)
+
+
+def _warn_about_weak_passwords(db: Session) -> None:
+    """Log a warning for any account still using a known default password."""
+    for u in db.query(User).all():
+        for pw in KNOWN_WEAK_PASSWORDS:
+            try:
+                if verify_password(pw, u.hashed_password):
+                    print(f"[crvault] WARNING: user '{u.username}' still has a default "
+                          "password. Change it in Settings -> Profile.", flush=True)
+                    break
+            except Exception:
+                break
 
 
 # ── Template Helpers ──────────────────────────────────────────────────────────
@@ -2678,7 +2714,7 @@ async def settings_profile_update(
 
     new_pw = form.get("new_password", "")
     if new_pw:
-        if len(new_pw) < 10:
+        if len(new_pw) < MIN_PASSWORD_LENGTH:
             return templates.TemplateResponse(request, "settings_profile.html", {
                 "request": request, "user": user, "error": "Password must be at least 10 characters"
             })
@@ -2818,7 +2854,7 @@ async def settings_users_create(
             "request": request, "user": user, "users": users,
             "error": "Username and password are required."
         })
-    if len(password) < 10:
+    if len(password) < MIN_PASSWORD_LENGTH:
         users = db.query(User).order_by(User.created_at).all()
         return templates.TemplateResponse(request, "settings_users.html", {
             "request": request, "user": user, "users": users,
@@ -2899,7 +2935,7 @@ async def settings_users_reset_password(
             url="/settings/users?error=Password+cannot+be+empty",
             status_code=302
         )
-    if len(new_pw) < 10:
+    if len(new_pw) < MIN_PASSWORD_LENGTH:
         return RedirectResponse(
             url="/settings/users?error=Password+must+be+at+least+10+characters",
             status_code=302

@@ -36,8 +36,19 @@ from app.models import User
 # Loaded from the SECRET_KEY environment variable set in docker-compose.yml.
 # The application refuses to start without it, so a known default key can
 # never be used to forge session tokens.
+def is_placeholder(value: Optional[str]) -> bool:
+    """True if a secret is missing or still a documented placeholder value.
+
+    Covers every placeholder ever shipped in .env.example ("change_me...")
+    and the old built-in default, case-insensitively.
+    """
+    v = (value or "").strip().lower()
+    return (not v or v.startswith("change_me") or v.startswith("changeme")
+            or v == "dev-secret-key-change-in-production")
+
+
 SECRET_KEY = os.getenv("SECRET_KEY")
-if not SECRET_KEY or SECRET_KEY == "dev-secret-key-change-in-production":
+if is_placeholder(SECRET_KEY):
     raise RuntimeError(
         "SECRET_KEY environment variable is not set (or still uses the insecure "
         "placeholder). Generate one with:\n"
@@ -49,6 +60,9 @@ if len(SECRET_KEY) < 32:
         "SECRET_KEY is too short to be secure. Generate a 64-character key with:\n"
         "    python3 -c \"import secrets; print(secrets.token_hex(32))\""
     )
+
+# Minimum length for any account password.
+MIN_PASSWORD_LENGTH = 10
 
 # JWT signing algorithm (HS256 = HMAC-SHA256)
 ALGORITHM = "HS256"

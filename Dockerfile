@@ -2,7 +2,7 @@ FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y \
     libpango-1.0-0 libpangoft2-1.0-0 libpangocairo-1.0-0 \
-    libgdk-pixbuf-xlib-2.0-0 libffi-dev shared-mime-info \
+    libgdk-pixbuf-xlib-2.0-0 libffi-dev shared-mime-info libharfbuzz-subset0 \
     fonts-liberation fonts-dejavu-core \
     postgresql-client \
     && rm -rf /var/lib/apt/lists/*
