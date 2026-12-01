@@ -52,9 +52,10 @@ from sqlalchemy import or_, desc, asc, cast, Integer, case
 from app.database import get_db, init_db
 from app.models import Firearm, FFL, Individual, Attachment, User, FirearmType, AcquisitionType, DispositionType, FFLDirectory, FFLLicenseHistory, UserLicenseHistory, AuditLog
 from app.auth import (
-    verify_password, hash_password, create_access_token,
+    verify_password, hash_password,
     get_current_user, ACCESS_TOKEN_EXPIRE_MINUTES,
     is_placeholder, MIN_PASSWORD_LENGTH,
+    token_for, revoke_sessions,
 )
 from app.reports import generate_ad_record, generate_insurance_report, generate_firearm_summary
 
@@ -496,16 +497,20 @@ def login(
     write_audit(db, username=user.username, action="login",
                 entity_type="auth", detail="Successful login", request=request)
     db.commit()
-    token = create_access_token({"sub": user.username})
     response = RedirectResponse(url="/", status_code=302)
+    _set_session_cookie(response, user)
+    return response
+
+
+def _set_session_cookie(response: Response, user: User) -> None:
+    """Attach a fresh session cookie for `user` (bound to their session generation)."""
     is_https = os.getenv("HTTPS", "false").lower() == "true"
     response.set_cookie(
-        "access_token", token,
+        "access_token", token_for(user),
         max_age=ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         httponly=True, samesite="lax",
         secure=is_https,
     )
-    return response
 
 
 @app.get("/logout")
@@ -2714,16 +2719,35 @@ async def settings_profile_update(
 
     new_pw = form.get("new_password", "")
     if new_pw:
+        # Changing the password requires the current one, so an unattended
+        # signed-in browser (or a stolen session) can't be used to take over
+        # the account.
+        if not verify_password(form.get("current_password", ""), user.hashed_password):
+            # Discard this request's profile edits BEFORE committing the
+            # audit entry, so nothing from the refused save is persisted.
+            db.refresh(user)
+            write_audit(db, username=user.username, action="update_failed",
+                        entity_type="profile", entity_id=user.id,
+                        detail="Password change refused: wrong current password",
+                        request=request)
+            db.commit()
+            return templates.TemplateResponse(request, "settings_profile.html", {
+                "request": request, "user": user,
+                "error": "Current password is incorrect. Nothing was changed."
+            }, status_code=400)
         if len(new_pw) < MIN_PASSWORD_LENGTH:
             return templates.TemplateResponse(request, "settings_profile.html", {
-                "request": request, "user": user, "error": "Password must be at least 10 characters"
-            })
+                "request": request, "user": user,
+                "error": f"Password must be at least {MIN_PASSWORD_LENGTH} characters"
+            }, status_code=400)
         confirm = form.get("confirm_password", "")
         if new_pw != confirm:
             return templates.TemplateResponse(request, "settings_profile.html", {
                 "request": request, "user": user, "error": "Passwords do not match"
-            })
+            }, status_code=400)
         user.hashed_password = hash_password(new_pw)
+        # Sign out every other session; this browser gets a new cookie below.
+        revoke_sessions(user)
 
     # Record prior license values if the number or expiration changed.
     # A first-time entry (no previous number or expiration) is not a renewal.
@@ -2749,7 +2773,30 @@ async def settings_profile_update(
                 entity_id=user.id, detail=detail, request=request)
 
     db.commit()
-    return RedirectResponse(url="/settings/profile?saved=1", status_code=302)
+    response = RedirectResponse(url="/settings/profile?saved=1", status_code=302)
+    if new_pw:
+        _set_session_cookie(response, user)
+    return response
+
+
+@app.post("/settings/sessions/revoke")
+def revoke_my_sessions(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Sign the current user out of every other browser and device.
+
+    Useful after using a shared computer or losing a phone. This browser
+    stays signed in with a fresh session.
+    """
+    revoke_sessions(user)
+    write_audit(db, username=user.username, action="update", entity_type="profile",
+                entity_id=user.id, detail="Signed out all other sessions", request=request)
+    db.commit()
+    response = RedirectResponse(url="/settings/profile?saved=sessions", status_code=302)
+    _set_session_cookie(response, user)
+    return response
 
 
 # ── User Management ───────────────────────────────────────────────────────────
@@ -2901,6 +2948,7 @@ async def settings_users_change_role(
     if new_role not in ("read", "write", "admin"):
         new_role = "read"
     target.role = new_role
+    revoke_sessions(target)  # role change takes effect with a fresh sign-in
     write_audit(db, username=user.username, action="update", entity_type="user",
                 entity_id=target.id, detail=f"Changed role of '{target.username}' to {new_role}",
                 request=request)
@@ -2946,6 +2994,7 @@ async def settings_users_reset_password(
             status_code=302
         )
     target.hashed_password = hash_password(new_pw)
+    revoke_sessions(target)  # anyone using the old password is signed out
     write_audit(db, username=user.username, action="update", entity_type="user",
                 entity_id=target.id, detail=f"Reset password for '{target.username}'",
                 request=request)

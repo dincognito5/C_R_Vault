@@ -47,8 +47,12 @@ def app_client():
 
 
 @pytest.fixture
-def login():
-    """Return a function that signs a fresh client in and returns it."""
+def login(app_client):
+    """Return a function that signs a fresh client in and returns it.
+
+    Depends on app_client so the app has started (tables and admin exist)
+    even when a test file runs on its own.
+    """
     from fastapi.testclient import TestClient
     import app.main as main
 

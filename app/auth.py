@@ -155,7 +155,31 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     if user is None:
         raise HTTPException(status_code=307, headers={"Location": "/login"})
 
+    # Reject tokens issued before the user's sessions were revoked.
+    if payload.get("tv", 0) != session_version(user):
+        raise HTTPException(status_code=307, headers={"Location": "/login"})
+
     return user
+
+
+def session_version(user: User) -> int:
+    """The user's current session generation (None in older rows counts as 0)."""
+    return user.token_version or 0
+
+
+def token_for(user: User) -> str:
+    """Create a session token for `user`, bound to their current session generation."""
+    return create_access_token({"sub": user.username, "tv": session_version(user)})
+
+
+def revoke_sessions(user: User) -> None:
+    """Invalidate every existing session token for `user`.
+
+    Takes effect on their next request. The caller commits the change; to
+    keep the acting user signed in on this device, issue them a new cookie
+    with token_for() afterwards.
+    """
+    user.token_version = session_version(user) + 1
 
 
 def require_auth(request: Request, db: Session = Depends(get_db)) -> User:

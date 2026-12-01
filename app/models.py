@@ -379,6 +379,12 @@ class User(Base):
     # Expiration date of the collector's own C&R / FFL license
     license_expiration = Column(Date, nullable=True)
 
+    # Session generation. Every login token records the value current when it
+    # was issued; bumping it (password change or reset, role change, "sign out
+    # everywhere") invalidates all of the user's existing sessions at once.
+    # Nullable so the automatic schema update can add it; None counts as 0.
+    token_version   = Column(Integer, nullable=True, default=0)
+
     created_at      = Column(DateTime, default=datetime.utcnow)
 
     # Prior license numbers / expiration dates for this user, newest first
