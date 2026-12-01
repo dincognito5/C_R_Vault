@@ -36,13 +36,17 @@ os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password-123")
 
 import pytest  # noqa: E402
 
+# Headers a browser sends on a same-site form submission (needed since the
+# CSRF Origin check): the request comes from a page on this same server.
+BROWSER = {"Origin": "http://testserver"}
+
 
 @pytest.fixture(scope="session")
 def app_client():
     """A TestClient running the real app (lifespan included) on the test DB."""
     from fastapi.testclient import TestClient
     import app.main as main
-    with TestClient(main.app, base_url="http://testserver") as client:
+    with TestClient(main.app, base_url="http://testserver", headers=BROWSER) as client:
         yield client
 
 
@@ -58,7 +62,7 @@ def login(app_client):
 
     def _login(username="admin", password=os.environ["ADMIN_PASSWORD"]):
         main._login_attempts.clear()
-        c = TestClient(main.app, base_url="http://testserver")
+        c = TestClient(main.app, base_url="http://testserver", headers=BROWSER)
         r = c.post("/login", data={"username": username, "password": password},
                    follow_redirects=False)
         assert r.status_code == 302, (r.status_code, r.text[:200])

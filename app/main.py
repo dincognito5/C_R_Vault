@@ -37,13 +37,14 @@ import tempfile
 import io
 from datetime import date, timedelta, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 from typing import Optional, List
 
 from fastapi import (
     FastAPI, Request, Depends, Form, File, UploadFile,
     HTTPException, Query, Response
 )
-from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, StreamingResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.orm import Session, joinedload
@@ -249,6 +250,39 @@ def _clear_login_attempts(ip: str) -> None:
     """Clear failed-attempt history for an IP after a successful login."""
     with _login_lock:
         _login_attempts.pop(ip, None)
+
+
+# ── Cross-site request forgery (CSRF) protection ─────────────────────────────
+# Every state-changing request (POST and friends) must come from a page served
+# by C&R Vault itself. Browsers attach an Origin header to every form
+# submission and fetch; it names the site the request came from and cannot be
+# forged by a web page. A request whose Origin (or, from very old browsers,
+# Referer) doesn't match this server's own address is refused. This covers the
+# gap SameSite=Lax cookies leave: other services on the same host (a different
+# port on the same server or LAN address) count as "same site" for cookies.
+
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _request_origin_ok(request: Request) -> bool:
+    """True if an unsafe request's Origin/Referer matches the Host it was sent to."""
+    source = request.headers.get("origin") or request.headers.get("referer")
+    if not source or source == "null":
+        return False
+    parts = urlsplit(source)
+    host = (request.headers.get("host") or "").lower()
+    return bool(parts.scheme in ("http", "https") and parts.netloc and host
+                and parts.netloc.lower() == host)
+
+
+@app.middleware("http")
+async def csrf_protection(request: Request, call_next):
+    """Refuse cross-site state-changing requests (see _request_origin_ok)."""
+    if request.method in UNSAFE_METHODS and not _request_origin_ok(request):
+        return PlainTextResponse(
+            "Request refused: it did not come from a C&R Vault page. "
+            "Reload the page and try again.", status_code=403)
+    return await call_next(request)
 
 
 # ── Security headers ──────────────────────────────────────────────────────────
