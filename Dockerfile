@@ -34,7 +34,8 @@ COPY . .
 # COPY keeps the build folder's file modes, which may be owner/group-only; the
 # code must be readable (not writable) by crvault whatever the host folder's
 # permissions are. Nothing secret is in the image (see .dockerignore).
-RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin crvault \
+RUN useradd --system --uid 10001 --create-home --home-dir /home/crvault \
+            --shell /usr/sbin/nologin crvault \
  && chmod -R a+rX,go-w /app \
  && mkdir -p /app/uploads /app/backups app/static/uploads \
  && chown crvault:crvault /app/uploads /app/backups \

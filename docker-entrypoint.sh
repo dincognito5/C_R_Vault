@@ -47,4 +47,6 @@ if [ -f "$SSL_SRC/localhost.crt" ] && [ -f "$SSL_SRC/localhost.key" ]; then
     set -- "$@" --ssl-certfile "$SSL_DIR/localhost.crt" --ssl-keyfile "$SSL_DIR/localhost.key"
 fi
 
+# A writable home (font cache for PDF rendering, etc.) for the app user.
+export HOME="/home/$APP_USER" XDG_CACHE_HOME="/home/$APP_USER/.cache"
 exec setpriv --reuid="$APP_USER" --regid="$APP_USER" --init-groups -- "$@"
