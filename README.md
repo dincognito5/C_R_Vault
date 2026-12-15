@@ -36,7 +36,8 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Then open `https://localhost:8000` in your browser.
+Then open `http://localhost:8000` in your browser (`https://` once you've
+added a certificate in `ssl/`).
 
 See **CR_Vault_Setup_Guide.pdf** for full installation instructions,
 including SSL certificate setup and RHEL server deployment.
@@ -51,6 +52,11 @@ including SSL certificate setup and RHEL server deployment.
 C&R Vault is a record-keeping aid only. It does not constitute legal advice
 and does not guarantee ATF compliance. You are solely responsible for
 compliance with all applicable federal, state, and local laws.
+
+## Security
+
+Found a security problem? Please report it privately rather than in a public
+issue. See [SECURITY.md](SECURITY.md).
 
 ## License
 
