@@ -28,6 +28,16 @@ from reportlab.platypus.flowables import Flowable
 from reportlab.lib.colors import HexColor
 import io
 from xml.sax.saxutils import escape as xml_escape
+import re as _re
+
+# Paragraph text is markup: a bare "&" (as in "C&R") must be written "&amp;"
+# or reportlab shows it as "C&R;". _amp() escapes any "&" that doesn't
+# already start an entity, so plain "C&R" can be used anywhere.
+_BARE_AMP = _re.compile(r"&(?!(?:[A-Za-z]+|#[0-9]+|#x[0-9A-Fa-f]+);)")
+
+
+def _amp(t):
+    return _BARE_AMP.sub("&amp;", t)
 
 # Project root (this file lives in docs/) and the version it documents.
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,11 +64,11 @@ toc_s=S("toc",fontName="Helvetica",fontSize=9.5,leading=14,spaceAfter=2)
 toc_sub=S("toc_sub",fontName="Helvetica",fontSize=9,leading=13,leftIndent=14,spaceAfter=2,textColor=HexColor("#444"))
 footer_s=S("footer",fontName="Helvetica",fontSize=7.5,textColor=MUTED,alignment=TA_CENTER,spaceBefore=20)
 
-def P(t,s=body): return Paragraph(t,s)
-def B(t): return Paragraph(f"\u2022 {t}",bullet)
-def NOTE(t): return Paragraph(f"<b>Note:</b> {t}",note_s)
-def WARN(t): return Paragraph(f"<b>Important:</b> {t}",warn_s)
-def CODE(t): return Paragraph(t.replace('\n','<br/>').replace(' ','&nbsp;'),code_s)
+def P(t,s=body): return Paragraph(_amp(t),s)
+def B(t): return Paragraph(f"\u2022 {_amp(t)}",bullet)
+def NOTE(t): return Paragraph(f"<b>Note:</b> {_amp(t)}",note_s)
+def WARN(t): return Paragraph(f"<b>Important:</b> {_amp(t)}",warn_s)
+def CODE(t): return Paragraph(_amp(t).replace('\n','<br/>').replace(' ','&nbsp;'),code_s)
 def HR(): return HRFlowable(width="100%",thickness=1.5,color=NAVY,spaceAfter=6,spaceBefore=2)
 
 cell_s=S("cell",fontName="Helvetica",fontSize=9,leading=11)
@@ -236,8 +246,8 @@ st.append(P("C&R Vault listens on all interfaces, so other machines on your LAN 
 st.append(P("<b>Step 1</b> \u2014 Allow port 8000 (admin PowerShell):",body))
 st.append(CODE('New-NetFirewallRule -DisplayName "C&R Vault" `\n  -Direction Inbound -Protocol TCP `\n  -LocalPort 8000 -Action Allow'))
 st.append(P("<b>Step 2</b> \u2014 Find your IP: <font name='Courier'>ipconfig</font> (look for IPv4 Address).",body))
-st.append(P("<b>Step 3</b> \u2014 Regenerate the cert to include your LAN IP (replace 192.168.1.50), then import the new localhost.crt on each client with certutil.",body))
-st.append(P("<b>Step 4</b> \u2014 Access at <b>https://192.168.1.50:8000</b>",body))
+st.append(P("<b>Step 3</b> \u2014 Regenerate the certificate so it includes this PC's LAN IP: use the command in section 3.6, with the IP from Step 2 in place of &lt;server-IP&gt;. Then import the new localhost.crt on each client with certutil.",body))
+st.append(P("<b>Step 4</b> \u2014 Access at <b>https://&lt;server-IP&gt;:8000</b>",body))
 st.append(NOTE("Mobile devices that can't import the certificate can still use the app by accepting the browser's self-signed warning. The connection remains encrypted."))
 st.append(PageBreak())
 
@@ -250,7 +260,7 @@ st.append(P("<font name='Courier'>systemctl enable --now docker</font> both star
 st.append(P("3.2 Copy Application Files",h2))
 st.append(CODE("sudo mkdir -p /opt/crvault\nsudo chown $USER:$USER /opt/crvault\ncd /opt/crvault && mkdir -p ssl"))
 st.append(P("Transfer the distribution (from Windows PowerShell):",body))
-st.append(CODE('scp -r "C:\\C&R\\*" user@192.168.1.99:/opt/crvault/'))
+st.append(CODE('scp -r "C:\\C&R\\*" name@&lt;server-IP&gt;:/opt/crvault/'))
 st.append(P("3.3 Configure .env",h2))
 st.append(CODE("cp .env.example .env\nnano .env\npython3 -c \"import secrets; print(secrets.token_hex(32))\"      # SECRET_KEY\npython3 -c \"import secrets; print(secrets.token_urlsafe(24))\"  # DB_PASSWORD, DB_APP_PASSWORD\nchmod 600 .env"))
 st.append(WARN("Set real values for SECRET_KEY (64 hex characters), DB_PASSWORD, DB_APP_PASSWORD (different from DB_PASSWORD) and ADMIN_PASSWORD before the first run; the containers refuse to start with missing or placeholder values. Set HTTPS=true for any networked server."))
@@ -258,9 +268,9 @@ st.append(P("3.4 Open Firewall Port",h2))
 st.append(CODE("sudo firewall-cmd --permanent --add-port=8000/tcp\nsudo firewall-cmd --reload"))
 st.append(P("3.5 First Run",h2))
 st.append(CODE("cd /opt/crvault\ndocker compose up -d --build"))
-st.append(P("Access from any LAN machine at <b>https://192.168.1.99:8000</b> (use your server's IP).",body))
+st.append(P("Access from any LAN machine at <b>https://&lt;server-IP&gt;:8000</b>, using your server's LAN IP address.",body))
 st.append(P("3.6 SSL Certificate for Network Access",h2))
-st.append(CODE("docker run --rm -v \"$(pwd)/ssl:/ssl\" alpine/openssl req -x509 \\\n  -newkey rsa:2048 -nodes -days 3650 \\\n  -keyout /ssl/localhost.key -out /ssl/localhost.crt \\\n  -subj \"/CN=192.168.1.99\" \\\n  -addext \"subjectAltName=DNS:localhost,IP:127.0.0.1,IP:192.168.1.99\"\ndocker compose down && docker compose up -d --build"))
+st.append(CODE("docker run --rm -v \"$(pwd)/ssl:/ssl\" alpine/openssl req -x509 \\\n  -newkey rsa:2048 -nodes -days 3650 \\\n  -keyout /ssl/localhost.key -out /ssl/localhost.crt \\\n  -subj \"/CN=&lt;server-IP&gt;\" \\\n  -addext \"subjectAltName=DNS:localhost,IP:127.0.0.1,IP:&lt;server-IP&gt;\"\ndocker compose down && docker compose up -d --build"))
 st.append(P("3.7 Start Automatically on Boot",h2))
 st.append(P("Two independent layers must both be in place for the app to come back after a reboot:",body))
 st.append(B("<b>Docker starts on boot</b> \u2014 handled by <font name='Courier'>sudo systemctl enable docker</font> from section 3.1."))

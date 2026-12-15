@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.8.1] - 2026-12-14
+
+### Changed
+- Setup Guide examples use placeholders (`name@<server-IP>`,
+  `https://<server-IP>:8000`) instead of a specific LAN address and login.
+  The Windows LAN-access steps now point to the certificate command in
+  section 3.6.
+
+### Fixed
+- The Setup Guide and User Manual showed "C&R;" (with a stray semicolon) in
+  14 places, including Windows paths such as `C:\C&R;\ssl` that would fail
+  if copied. The PDF scripts now escape a bare `&` themselves.
+
+---
+
 ## [1.8.0] - 2026-12-01
 
 ### Upgrading (read first)

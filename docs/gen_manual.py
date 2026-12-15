@@ -27,6 +27,16 @@ from reportlab.platypus.flowables import Flowable
 from reportlab.lib.colors import HexColor
 import io
 from xml.sax.saxutils import escape as xml_escape
+import re as _re
+
+# Paragraph text is markup: a bare "&" (as in "C&R") must be written "&amp;"
+# or reportlab shows it as "C&R;". _amp() escapes any "&" that doesn't
+# already start an entity, so plain "C&R" can be used anywhere.
+_BARE_AMP = _re.compile(r"&(?!(?:[A-Za-z]+|#[0-9]+|#x[0-9A-Fa-f]+);)")
+
+
+def _amp(t):
+    return _BARE_AMP.sub("&amp;", t)
 
 # Project root (this file lives in docs/) and the version it documents.
 ROOT = Path(__file__).resolve().parent.parent
@@ -48,10 +58,10 @@ warn_s=S("warn",fontName="Helvetica",fontSize=9,leading=13,leftIndent=10,rightIn
 toc_s=S("toc",fontName="Helvetica",fontSize=9.5,leading=14,spaceAfter=2)
 toc_sub=S("toc_sub",fontName="Helvetica",fontSize=9,leading=13,leftIndent=14,spaceAfter=2,textColor=HexColor("#444"))
 footer_s=S("footer",fontName="Helvetica",fontSize=7.5,textColor=MUTED,alignment=TA_CENTER,spaceBefore=20)
-def P(t,s=body): return Paragraph(t,s)
-def B(t): return Paragraph(f"\u2022 {t}",bullet)
-def NOTE(t): return Paragraph(f"<b>Note:</b> {t}",note_s)
-def WARN(t): return Paragraph(f"<b>Important:</b> {t}",warn_s)
+def P(t,s=body): return Paragraph(_amp(t),s)
+def B(t): return Paragraph(f"\u2022 {_amp(t)}",bullet)
+def NOTE(t): return Paragraph(f"<b>Note:</b> {_amp(t)}",note_s)
+def WARN(t): return Paragraph(f"<b>Important:</b> {_amp(t)}",warn_s)
 def HR(): return HRFlowable(width="100%",thickness=1.5,color=NAVY,spaceAfter=6,spaceBefore=2)
 cell_s=S("cell",fontName="Helvetica",fontSize=9,leading=11)
 
