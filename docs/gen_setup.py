@@ -169,7 +169,8 @@ toc=[("1","Prerequisites & Choosing Docker Engine vs Desktop",False),
 ("5","Upgrading",False),
 ("6","Uninstalling",False),
 ("7","File Structure Reference",False),
-("8","Applying SQL Patches & Migrations",False)]
+("8","Applying SQL Patches & Migrations",False),
+("9","Automatic Backups to a NAS (NFS or SMB)",False)]
 for n,t,sub in toc:
     st.append(P(f"{'&nbsp;'*4 if sub else ''}{n}&nbsp;&nbsp;{t}",toc_sub if sub else toc_s))
 st.append(PageBreak())
@@ -309,7 +310,8 @@ st.append(PageBreak())
 # 5 Upgrading
 st.append(P("5. Upgrading",h1)); st.append(HR())
 st.append(WARN("Always download a full backup (Settings \u2192 Backup & Restore) before upgrading."))
-st.append(NOTE("<b>Where automatic backups go (v1.9.0+).</b> By default they are kept in a Docker volume. To copy them to another device more easily, set <font name='Courier'>CRVAULT_BACKUP_DIR</font> in .env to the full path of a host folder used for nothing else, then run <font name='Courier'>docker compose up -d</font>. The files contain personal data, so on Linux only root and the app can read them. Backups already in the volume are not moved; download any you need first."))
+st.append(NOTE("<b>Saving backups to a drive or network share (v1.10.0+).</b> Mount it as a folder inside <font name='Courier'>backup-locations</font> (or set <font name='Courier'>CRVAULT_BACKUP_LOCATIONS</font> in .env to the folder that holds your mounts, e.g. /mnt, and run <font name='Courier'>docker compose up -d</font>). Give the app access with <font name='Courier'>sudo chown 10001 FOLDER</font>, or mount an SMB share with the option <font name='Courier'>uid=10001</font>. See section 9 for a NAS. Run <font name='Courier'>docker compose restart web</font>, then choose it under Settings \u2192 Backup & Restore. Mount it before Docker starts at boot; if it is mounted later, restart the web container again. Don't let two C&R Vault servers save to the same folder."))
+st.append(NOTE("<b>Built-in backup storage (v1.9.0+).</b> By default this is a Docker volume. To use a folder on the server instead, set <font name='Courier'>CRVAULT_BACKUP_DIR</font> in .env to the full path of a host folder used for nothing else, then run <font name='Courier'>docker compose up -d</font>. The files contain personal data, so on Linux only root and the app can read them. Backups already in the volume are not moved; download any you need first."))
 st.append(P("Copy the new files over the old ones, then rebuild:",body))
 st.append(CODE("cd /opt/crvault      # or C:\\C&R on Windows\ndocker compose down\ndocker compose up -d --build"))
 st.append(NOTE("Code and template changes always require <font name='Courier'>docker compose up -d --build</font> \u2014 a plain restart keeps running the old image, because the application code is built into the image rather than mounted. After rebuilding, hard-refresh the browser (Ctrl+Shift+R)."))
@@ -323,7 +325,8 @@ st.append(PageBreak())
 # 7 File structure
 st.append(P("7. File Structure Reference",h1)); st.append(HR())
 st.append(mktable([["File / Directory","Description"],
-["docker-compose.yml","Defines the db, db-init and web services (restart: unless-stopped) and the pgdata, uploads and backups volumes. Port: CRVAULT_PUBLISH in .env. Backup folder: CRVAULT_BACKUP_DIR."],
+["docker-compose.yml","Defines the db, db-init and web services (restart: unless-stopped) and the pgdata, uploads and backups volumes. Port: CRVAULT_PUBLISH in .env. Backups: CRVAULT_BACKUP_LOCATIONS, CRVAULT_BACKUP_DIR."],
+["backup-locations/","Folders in here can be chosen as the place for automatic backups (v1.10.0+)."],
 ["docker-entrypoint.sh","Container start-up: prepares the data volumes and TLS files, then runs the app as the unprivileged crvault user (v1.8.0+)."],
 ["db/app-role.sql, db/init-app-role.sh","Run by db-init on every start: create/update the app's unprivileged database account and give it the app's tables (v1.8.0+)."],
 ["Dockerfile","Builds the web container image."],
@@ -360,8 +363,41 @@ st.append(CODE("docker cp patch.sql crvault-db-1:/tmp/patch.sql\ndocker compose 
 st.append(NOTE("Container names: crvault-db-1 and crvault-web-1 (run docker ps to confirm)."))
 st.append(P("<b>FFL Directory import \u2014 merge vs replace</b>",h3))
 st.append(P("When importing the ATF monthly CSV (Settings \u2192 FFL Directory), choose <b>Merge</b> (default) to add new dealers and update existing ones while keeping entries not in the file, or <b>Replace</b> to clear the directory first for a clean reload. Because a dealer's FFL number changes when they renew, repeated merges can accumulate superseded numbers over time; an occasional Replace import gives a clean slate.",body))
-st.append(P(f"C&amp;R Vault Setup Guide \u2014 Version {VERSION} \u2014 {YEAR}  |  Copyright {YEAR} dincognito5  |  PolyForm Noncommercial License 1.0.0",footer_s))
 
+# 9 NAS
+st.append(PageBreak())
+st.append(P("9. Automatic Backups to a NAS (NFS or SMB)",h1)); st.append(HR())
+st.append(P("The RHEL server mounts the share as a folder, and C&R Vault saves to that folder (v1.10.0+). The app never sees a NAS address or password. The steps use a QNAP NAS as the example; menu names vary between versions.",body))
+st.append(B("<b>NFS (recommended)</b> \u2014 no password anywhere. The NAS trusts the server's IP address, so give the server a fixed one. The connection isn't encrypted: use it only on a network you trust."))
+st.append(B("<b>SMB</b> \u2014 can encrypt the connection, but the server needs the password at every boot, so it is kept in a file only root can read."))
+st.append(P("9.1 On the NAS",h2))
+for i_,t_ in enumerate(["Create a shared folder used only for this, for example <b>crvault-backups</b>.",
+"Create a user just for C&R Vault with read/write access to that folder and nothing else.",
+"<b>NFS:</b> turn on the NFS service with NFSv4. In the folder's NFS host access, allow only the server's IP address, with read/write access. Choose to squash all users, and set the anonymous user to the one from step 2.",
+"<b>SMB:</b> in the Microsoft networking settings, allow SMB 3."],1):
+    st.append(P(f"{i_}. {t_}",bullet))
+st.append(P("9.2 On the server",h2))
+st.append(P("Install the client and create the mount folder:",body))
+st.append(CODE("sudo dnf install nfs-utils        # for SMB: cifs-utils\nsudo mkdir -p /mnt/crvault/qnap"))
+st.append(P("Add <b>one</b> of these to <font name='Courier'>/etc/fstab</font>, as a single line, with your NAS's address:",body))
+st.append(P("<b>NFS:</b> <font name='Courier'>NAS_IP:/crvault-backups /mnt/crvault/qnap nfs vers=4.1,soft,timeo=100,retrans=3, nosuid,nodev,noexec,_netdev,nofail 0 0</font>",body))
+st.append(P("<b>SMB:</b> <font name='Courier'>//NAS_IP/crvault-backups /mnt/crvault/qnap cifs credentials=/etc/crvault-qnap.cred,uid=10001,gid=10001, file_mode=0600,dir_mode=0700,vers=3.1.1,seal, nosuid,nodev,noexec,_netdev,nofail 0 0</font>",body))
+st.append(WARN("The options are one word: leave out the spaces shown after the commas."))
+st.append(P("SMB only: put the NAS user's name and password in a file that only root can read. Create it with <font name='Courier'>sudo install -m 600 /dev/null /etc/crvault-qnap.cred</font>, then edit it with <font name='Courier'>sudo vi /etc/crvault-qnap.cred</font>:",body))
+st.append(CODE("username=NAS_USER\npassword=NAS_PASSWORD"))
+st.append(P("Make Docker wait for the share at boot. It still starts if the NAS is off. Run <font name='Courier'>sudo systemctl edit docker</font> and add:",body))
+st.append(CODE("[Unit]\nWants=mnt-crvault-qnap.mount\nAfter=mnt-crvault-qnap.mount"))
+st.append(P("Mount it and check that it is listed:",body))
+st.append(CODE("sudo systemctl daemon-reload\nsudo mount /mnt/crvault/qnap\nfindmnt /mnt/crvault/qnap"))
+st.append(P("9.3 In C&R Vault",h2))
+for i_,t_ in enumerate(["Add <font name='Courier'>CRVAULT_BACKUP_LOCATIONS=/mnt/crvault</font> to .env, then run <font name='Courier'>docker compose up -d</font>.",
+"Under Settings \u2192 Backup & Restore \u2192 Automatic Backups, set <b>Save to</b> to <b>qnap (separate drive or share)</b> and save. The first backup starts within about a minute.",
+"Download one backup from the list to confirm that it works."],1):
+    st.append(P(f"{i_}. {t_}",bullet))
+st.append(NOTE("If it shows as <i>not writable</i>, check the NAS user's rights. If it shows as <i>same disk as built-in storage</i>, the share isn't mounted: don't choose it, mount it and run <font name='Courier'>docker compose restart web</font>. For SMB on a NAS that can't do encryption, remove <font name='Courier'>seal</font>."))
+st.append(NOTE("Backups contain personal data and are not encrypted on the NAS. Limit who can open the folder, or use an encrypted shared folder."))
+
+st.append(P(f"C&amp;R Vault Setup Guide \u2014 Version {VERSION} \u2014 {YEAR}  |  Copyright {YEAR} dincognito5  |  PolyForm Noncommercial License 1.0.0",footer_s))
 doc.build(st,onFirstPage=on_page,onLaterPages=on_page)
 with open((ROOT / 'CR_Vault_Setup_Guide.pdf'),'wb') as f:
     f.write(buf.getvalue())

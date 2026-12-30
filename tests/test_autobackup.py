@@ -9,6 +9,7 @@ checked on the dev instance.
 # Licensed under the PolyForm Noncommercial License 1.0.0 — see LICENSE
 # https://polyformproject.org/licenses/noncommercial/1.0.0
 
+import io
 import json
 import uuid
 import zipfile
@@ -35,6 +36,7 @@ def dirs(tmp_path, monkeypatch):
     (uploads / "photo.jpg").write_bytes(b"fake photo")
     monkeypatch.setattr(main, "BACKUP_DIR", backups)
     monkeypatch.setattr(main, "UPLOAD_DIR", uploads)
+    monkeypatch.setattr(main, "BACKUP_LOCATIONS_DIR", tmp_path / "locations")
     monkeypatch.setattr(main, "_pg_dump_bytes", lambda: DUMP)
     monkeypatch.setattr(main, "_unsaved_backup_status", None, raising=False)
     disk(monkeypatch, 100 * 1024 ** 3)
@@ -99,7 +101,8 @@ def test_damaged_state_file_falls_back_to_defaults(tmp_path, text):
 def test_full_backup_is_one_the_restore_accepts(dirs, tmp_path):
     main._auto_backup(only_if_due=True)
     [(name, _)] = ab.list_backups(dirs[0])
-    with zipfile.ZipFile(dirs[0] / name) as zf:
+    assert ab.build_full_zip(dirs[0], name, tmp_path / "full.zip") == []
+    with zipfile.ZipFile(tmp_path / "full.zip") as zf:
         [sql] = [n for n in zf.namelist() if n.endswith(".sql")]
         assert zf.read(sql) == DUMP
         assert main._extract_backup_uploads(zf, tmp_path / "out") == (1, 0)
@@ -140,8 +143,7 @@ def test_new_backup_survives_pruning_when_the_clock_is_slow(dirs):
     (dirs[0] / "crvault_auto_20990101_070000.zip").write_bytes(b"future")
     ab.save_state(dirs[0], settings=dict(ON, keep=1))
     main._auto_backup()
-    [(name, _)] = ab.list_backups(dirs[0])
-    assert "2099" not in name
+    assert ab.load_state(dirs[0])[1]["file"] in [n for n, _ in ab.list_backups(dirs[0])]
 
 
 @pytest.mark.parametrize("cause", ["dump fails", "dump cut short", "disk nearly full"])
@@ -158,6 +160,220 @@ def test_a_failed_backup_keeps_the_old_ones(dirs, monkeypatch, cause):
     assert sorted(n for n, _ in ab.list_backups(dirs[0])) == names
     assert not list(dirs[0].glob("*.partial"))
     assert main._backup_problem()
+
+
+# ── Frequency ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("interval,last,following", [(1, 12, 13), (6, 7, 13), (12, 7, 19), (24, 7, 31)])
+def test_schedule_follows_the_interval(interval, last, following):
+    every = dict(ON, interval=interval)  # NOW is 12:00, the start hour 07:00
+    midnight = NOW.replace(hour=0)
+    assert ab.last_scheduled(every, NOW) == midnight + timedelta(hours=last)
+    assert ab.next_scheduled(every, NOW) == midnight + timedelta(hours=following)
+    assert ab.is_due(every, ok_at(midnight + timedelta(hours=last)), NOW) is False
+    assert ab.is_due(every, ok_at(midnight + timedelta(hours=last, minutes=-1)), NOW) is True
+
+
+def test_silence_is_reported_sooner_for_hourly_backups():
+    status = ok_at(NOW - timedelta(hours=5))
+    assert ab.problem(dict(ON, interval=1), status, NOW)
+    assert ab.problem(dict(ON, interval=6), status, NOW) is None
+
+
+def test_hourly_backups_keep_a_day_in_full_and_then_one_a_day(tmp_path):
+    now = datetime(2026, 12, 30, 12, 30, tzinfo=timezone.utc)
+    names = [f"crvault_auto_{now - timedelta(hours=h):%Y%m%d_%H%M%S}.sql" for h in range(24 * 10)]
+    for n in names:
+        (tmp_path / n).write_bytes(b"x")
+    ab._prune(tmp_path, 5, names[0], now)
+    kept = [n for n, _ in ab.list_backups(tmp_path)]
+    assert kept[:24] == names[:24]                       # the last 24 hours
+    # Dec 29 (already covered above), 28, 27 and 26: the last one of each day
+    assert [n[13:24] for n in kept[24:]] == ["20261228_23", "20261227_23", "20261226_23"]
+
+
+# ── Incremental backups ───────────────────────────────────────────────────────
+
+@pytest.fixture
+def clock(monkeypatch):
+    """Let each backup in a test have its own time."""
+    current = [datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc)]
+    monkeypatch.setattr(ab, "now_local", lambda: current[0])
+
+    def step(**delta):
+        current[0] += timedelta(**delta)
+    return step
+
+
+def stored(folder):
+    return sorted(f.name for f in ab._stored_files(folder))
+
+
+def backup(folder):
+    main._auto_backup()
+    status = ab.load_state(folder)[1]
+    assert status["ok"], status["message"]
+    return status
+
+
+def test_unchanged_files_are_not_copied_or_read_again(dirs, clock, monkeypatch):
+    assert "1 new file (" in backup(dirs[0])["message"]
+    clock(days=1)
+    monkeypatch.setattr(ab, "_store_file", lambda *a: fail("copied again"))
+    assert "0 new files (0.0 MB), 1 already stored" in backup(dirs[0])["message"]
+    assert len(ab.list_backups(dirs[0])) == 2 and len(stored(dirs[0])) == 1
+
+
+def test_each_backup_restores_its_own_files(dirs, clock, tmp_path):
+    backups, uploads = dirs
+    first = backup(backups)["file"]
+    clock(days=1)
+    (uploads / "photo.jpg").unlink()
+    (uploads / "sub").mkdir()
+    (uploads / "sub" / "scan.pdf").write_bytes(b"fake scan")
+    (uploads / "copy.pdf").write_bytes(b"fake scan")        # same contents: stored once
+    second = backup(backups)["file"]
+    assert len(stored(backups)) == 2
+
+    def files(name):
+        assert ab.build_full_zip(backups, name, tmp_path / "z.zip") == []
+        with zipfile.ZipFile(tmp_path / "z.zip") as zf:
+            return {n: zf.read(n) for n in zf.namelist() if n.startswith("uploads/")}
+    assert files(first) == {"uploads/photo.jpg": b"fake photo"}
+    assert files(second) == {"uploads/sub/scan.pdf": b"fake scan", "uploads/copy.pdf": b"fake scan"}
+
+
+def test_files_are_removed_only_when_no_backup_needs_them(dirs, clock):
+    backups, uploads = dirs
+    ab.save_state(backups, settings=dict(ON, keep=2))
+    backup(backups)
+    (uploads / "photo.jpg").unlink()
+    clock(days=2)
+    backup(backups)
+    assert len(stored(backups)) == 1      # the first backup still needs it
+    clock(days=2)
+    backup(backups)
+    assert stored(backups) == []
+
+
+def test_unreadable_file_list_never_causes_deletions(dirs, clock):
+    backups, uploads = dirs
+    name = backup(backups)["file"]
+    (backups / name).write_bytes(b"damaged")
+    (uploads / "photo.jpg").unlink()
+    clock(days=1)
+    assert "could not be cleaned up" in backup(backups)["message"]
+    assert len(stored(backups)) == 1
+
+
+def test_damaged_stored_file_is_found_and_replaced(dirs, clock, tmp_path):
+    backups, _ = dirs
+    first = backup(backups)["file"]
+    [f] = ab._stored_files(backups)
+    f.write_bytes(b"fake phot0")                             # same size, wrong contents
+    assert ab.build_full_zip(backups, first, tmp_path / "z.zip") == ["photo.jpg"]
+    clock(days=8)
+    assert "1 stored file(s) had been damaged" in backup(backups)["message"]
+    assert ab.build_full_zip(backups, first, tmp_path / "z.zip") == []
+
+
+# ── Locations ─────────────────────────────────────────────────────────────────
+
+SETTINGS = {"enabled": "1", "hour": "7", "interval": "6", "keep": "14", "contents": "full"}
+
+
+def test_backups_go_to_the_chosen_location(dirs, login, tmp_path):
+    drive = tmp_path / "locations" / "usb"
+    drive.mkdir(parents=True)
+    backup(dirs[0])
+    client = login()
+    assert 'value="usb"' in client.get("/settings/backup").text
+    client.post("/settings/backup/auto", data={**SETTINGS, "location": "usb"})
+    settings, status = ab.load_state(dirs[0])
+    assert (settings["location"], settings["interval"]) == ("usb", 6)
+    assert ab.is_due(settings, status, ab.now_local())       # a new location starts right away
+    main._auto_backup(only_if_due=True)
+    assert len(ab.list_backups(drive)) == 1 and len(stored(drive)) == 1
+    assert len(ab.list_backups(dirs[0])) == 1                # the old ones stay
+
+
+def test_unplugged_drive_fails_instead_of_filling_the_server(dirs, login, tmp_path):
+    drive = tmp_path / "locations" / "usb"
+    drive.mkdir(parents=True)
+    client = login()
+    client.post("/settings/backup/auto", data={**SETTINGS, "location": "usb"})
+    (drive / ab.MARKER).unlink()                              # only the empty folder is left
+    main._auto_backup()
+    client.post("/settings/backup/auto", data={**SETTINGS, "location": "usb", "keep": "20"})
+    main._auto_backup()
+    assert list(drive.iterdir()) == []
+    assert "&#39;usb&#39; is not available" in client.get("/").text
+    assert client.get("/settings/backup").status_code == 200
+
+
+def test_unreachable_share_does_not_hide_the_others(tmp_path, monkeypatch):
+    for name in ("nas", "usb"):
+        (tmp_path / name).mkdir()
+    real = ab.Path.is_dir
+
+    def is_dir(self, *args, **kwargs):
+        if self.name == "nas":
+            raise OSError(112, "Host is down")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(ab.Path, "is_dir", is_dir)
+    assert [loc["name"] for loc in ab.list_locations(tmp_path, tmp_path)] == ["usb"]
+
+
+@pytest.mark.parametrize("location", ["missing", "..", ".hidden", "a/b", "a\\b", "C:"])
+def test_unusable_locations_are_refused(dirs, login, tmp_path, location):
+    (tmp_path / "locations").mkdir()
+    login().post("/settings/backup/auto", data={**SETTINGS, "location": location})
+    assert ab.load_state(dirs[0])[0]["location"] == ""
+
+
+# ── Restoring ─────────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def restored(monkeypatch):
+    """Run restores at once, recording the database file instead of using psql."""
+    seen = []
+    monkeypatch.setattr(main.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(main, "_start_background_restore",
+                        lambda target, *a: target(*a) or main.HTMLResponse("started"))
+
+    def fake(sql_path, *, source, username, ip, zip_path=None, log=None):
+        names = zipfile.ZipFile(zip_path).namelist() if zip_path else None
+        seen.append((sql_path.read_bytes(), names, source))
+        return {"ok": True, "message": "Restored."}
+    monkeypatch.setattr(main, "_run_restore", fake)
+    return seen
+
+
+@pytest.mark.parametrize("contents", ["full", "database"])
+def test_restore_from_the_list(dirs, login, restored, contents):
+    ab.save_state(dirs[0], settings=dict(ON, contents=contents))
+    name = backup(dirs[0])["file"]
+    login().post("/settings/backup/auto/restore", data={"name": name, "confirm": "RESTORE"})
+    [(sql, names, source)] = restored
+    assert sql == DUMP and name in source
+    assert (names is None) if contents == "database" else ("uploads/photo.jpg" in names)
+    assert (dirs[0] / name).exists()
+
+
+def test_restore_reports_files_it_could_not_recover(dirs, login, restored):
+    name = backup(dirs[0])["file"]
+    [f] = ab._stored_files(dirs[0])
+    f.unlink()
+    login().post("/settings/backup/auto/restore", data={"name": name, "confirm": "RESTORE"})
+    assert restored and "photo.jpg" in main._read_restore_status()["message"]
+
+
+def test_restore_needs_confirmation_and_a_real_backup(dirs, login, restored):
+    name = backup(dirs[0])["file"]
+    client = login()
+    client.post("/settings/backup/auto/restore", data={"name": name, "confirm": "yes"})
+    r = client.post("/settings/backup/auto/restore", data={"name": ab.STATE_FILE, "confirm": "RESTORE"})
+    assert r.status_code == 404 and restored == []
 
 
 # ── Failures are reported once, and always reported ───────────────────────────
@@ -204,13 +420,14 @@ def test_settings_are_saved_and_audited(dirs, login):
     client, before = login(), audit_count("update")
     r = client.post("/settings/backup/auto", data={"hour": "3", "keep": "30", "contents": "database"})
     assert "error=" not in str(r.url) + r.headers.get("location", "")
-    assert ab.load_state(dirs[0])[0] == {"enabled": False, "hour": 3, "keep": 30, "contents": "database"}
+    assert ab.load_state(dirs[0])[0] == {
+        "enabled": False, "hour": 3, "interval": 24, "keep": 30, "contents": "database", "location": ""}
     assert audit_count("update") == before + 1
     assert "Automatic backups are off" in client.get("/settings/backup").text
 
 
 @pytest.mark.parametrize("bad", [{"hour": "24"}, {"keep": "0"}, {"keep": "366"}, {"keep": "x"},
-                                 {"contents": "all"}])
+                                 {"contents": "all"}, {"interval": "2"}, {"location": "../uploads"}])
 def test_bad_settings_are_refused(dirs, login, bad):
     login().post("/settings/backup/auto",
                  data={"enabled": "1", "hour": "3", "keep": "30", "contents": "full", **bad})
@@ -222,6 +439,11 @@ def test_download_serves_only_automatic_backups(dirs, login):
     ab.save_state(dirs[0], settings=ON)
     client = login()
     assert client.get(f"/settings/backup/auto/{name}").content == b"old"
+    made = backup(dirs[0])["file"]
+    r = client.get(f"/settings/backup/auto/{made}")
+    assert r.headers["content-disposition"].endswith('.zip"')
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        assert "uploads/photo.jpg" in zf.namelist()
     for bad in (ab.STATE_FILE, "..%2Fuploads%2Fphoto.jpg", name + ".partial"):
         assert client.get(f"/settings/backup/auto/{bad}").status_code == 404, bad
 
@@ -235,5 +457,7 @@ def test_automatic_backups_are_admin_only(dirs, login):
     assert writer.get(f"/settings/backup/auto/{name}").status_code == 403
     assert writer.post("/settings/backup/auto", data={}).status_code == 403
     assert writer.post("/settings/backup/auto/run").status_code == 403
+    assert writer.post("/settings/backup/auto/restore",
+                       data={"name": name, "confirm": "RESTORE"}).status_code == 403
     assert "secret detail" not in writer.get("/").text
     assert json.loads((dirs[0] / ab.STATE_FILE).read_text())["status"]["ok"] is False

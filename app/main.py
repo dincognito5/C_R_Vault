@@ -50,6 +50,7 @@ from fastapi import (
     HTTPException, Query, Response
 )
 from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, StreamingResponse, PlainTextResponse
+from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.exc import IntegrityError
@@ -256,7 +257,7 @@ async def lifespan(_app: FastAPI):
     stop.set()
 
 
-app = FastAPI(title="C&R Vault", version="1.9.0", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.10.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -2058,6 +2059,10 @@ def report_share_list(
 #   5. The outcome is recorded in the audit log and shown on the Backup page.
 
 BACKUP_DIR = Path(os.getenv("BACKUP_DIR", "/app/backups"))
+# Parent of the folders an admin can choose for automatic backups, and its
+# path on the host (only used in messages).
+BACKUP_LOCATIONS_DIR = Path(os.getenv("BACKUP_LOCATIONS_DIR", "/app/backup-locations"))
+BACKUP_LOCATIONS_HOST = os.getenv("BACKUP_LOCATIONS_HOST") or "the backup-locations folder"
 PRE_RESTORE_KEEP = 5
 RESTORE_STATUS_FILE = "last_restore.json"
 SNAPSHOT_NAME_RE = re.compile(r"^pre-restore_\d{8}_\d{6}\.sql$")
@@ -2297,6 +2302,12 @@ def _backup_state() -> tuple:
     return settings, _unsaved_backup_status or status
 
 
+def _backup_folder(settings: Optional[dict] = None) -> Path:
+    """Where automatic backups are kept. RuntimeError if it's not available."""
+    settings = settings or _backup_state()[0]
+    return autobackup.destination(settings, BACKUP_DIR, BACKUP_LOCATIONS_DIR)
+
+
 def _backup_problem() -> Optional[str]:
     """What is wrong with automatic backups, for the dashboard; None if fine."""
     settings, status = _backup_state()
@@ -2316,7 +2327,8 @@ def _auto_backup(username: str = "system", ip: str = "", only_if_due: bool = Fal
         settings, before = _backup_state()
         if only_if_due and not autobackup.is_due(settings, before, autobackup.now_local()):
             return
-        status = autobackup.run(BACKUP_DIR, UPLOAD_DIR, _pg_dump_bytes, settings, before)
+        status = autobackup.run(lambda: _backup_folder(settings), UPLOAD_DIR, _pg_dump_bytes,
+                                settings, before)
         print(f"[crvault] automatic backup: {status['message']}", flush=True)
         # Save the result before auditing it: the database may be what's down.
         try:
@@ -2352,27 +2364,50 @@ def save_auto_backup(
     user: User = Depends(get_current_user),
     enabled: str = Form(""),
     hour: str = Form(""),
+    interval: str = Form("24"),
     keep: str = Form(""),
     contents: str = Form(""),
+    location: str = Form(""),
 ):
     """Save the automatic backup settings (admin only)."""
+    global _unsaved_backup_status
     require_admin(user)
     try:
-        wanted = {"enabled": bool(enabled), "hour": int(hour), "keep": int(keep), "contents": contents}
+        wanted = {"enabled": bool(enabled), "hour": int(hour), "interval": int(interval),
+                  "keep": int(keep), "contents": contents, "location": location}
     except ValueError:
         wanted = None
     if wanted is None or autobackup.clean_settings(wanted) != wanted:
         return RedirectResponse(
-            url=f"/settings/backup?error=Choose+an+hour+and+keep+1+to+{autobackup.KEEP_MAX}+backups",
+            url=f"/settings/backup?error=Check+the+settings:+keep+1+to+{autobackup.KEEP_MAX}+days",
             status_code=302)
+    moved = location != _backup_state()[0]["location"]
+    if moved and _backup_lock.locked():
+        # Its result would be recorded as if it were in the new location.
+        return RedirectResponse(
+            url="/settings/backup?error=A+backup+is+running.+Change+the+location+when+it+has+finished",
+            status_code=302)
+    if moved and location:
+        # Only on a change: saving other settings while a drive is unplugged
+        # must not mark the empty folder it leaves behind.
+        try:
+            autobackup.claim_location(BACKUP_LOCATIONS_DIR, location)
+        except OSError:
+            return RedirectResponse(
+                url="/settings/backup?error=C%26R+Vault+can%27t+write+to+that+location.+Nothing+was+changed",
+                status_code=302)
     try:
-        autobackup.save_state(BACKUP_DIR, settings=wanted)
+        # A new location starts with no backups, so one is due right away.
+        autobackup.save_state(BACKUP_DIR, settings=wanted, status={} if moved else None)
+        if moved:
+            _unsaved_backup_status = None
     except OSError:
         return RedirectResponse(url="/settings/backup?error=The+backup+folder+is+not+writable",
                                 status_code=302)
     write_audit(db, username=user.username, action="update", entity_type="backup",
                 detail=(f"Automatic backups {'on' if wanted['enabled'] else 'OFF'}, "
-                        f"{wanted['contents']}, hour {hour}, keep {keep}"), request=request)
+                        f"{wanted['contents']}, every {interval} h from {hour}:00, "
+                        f"keep {keep} days, location: {location or 'built-in storage'}"), request=request)
     db.commit()
     return RedirectResponse(url="/settings/backup?msg=Automatic+backup+settings+saved", status_code=302)
 
@@ -2396,14 +2431,76 @@ def download_auto_backup(name: str, request: Request, db: Session = Depends(get_
                          user: User = Depends(get_current_user)):
     """Download one of the automatic backups (admin only)."""
     require_admin(user)
-    path = _contained_path(BACKUP_DIR, name) if autobackup.NAME_RE.match(name) else None
+    path = _find_auto_backup(name)
+    cleanup, note = None, ""
+    if name.endswith(".snapshot"):
+        # Put the full backup together from the file store.
+        fd, tmp = tempfile.mkstemp(suffix=".zip")
+        os.close(fd)
+        try:
+            with _backup_lock:
+                missing = autobackup.build_full_zip(path.parent, name, Path(tmp))
+        except Exception as e:
+            Path(tmp).unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=f"This backup could not be read: {e}")
+        path, name = Path(tmp), name.replace(".snapshot", ".zip")
+        cleanup = BackgroundTask(path.unlink, missing_ok=True)
+        if missing:
+            note = f" ({len(missing)} damaged or missing files left out)"
+    write_audit(db, username=user.username, action="export", entity_type="backup",
+                detail=f"Downloaded automatic backup {name}{note}", request=request)
+    db.commit()
+    return FileResponse(str(path), filename=name, background=cleanup,
+                        media_type="application/zip" if name.endswith(".zip") else "application/sql")
+
+
+def _find_auto_backup(name: str) -> Path:
+    """Path of an automatic backup in the current location, or a 404."""
+    try:
+        path = _contained_path(_backup_folder(), name) if autobackup.NAME_RE.match(name) else None
+    except RuntimeError:
+        path = None
     if path is None or not path.exists():
         raise HTTPException(status_code=404)
-    write_audit(db, username=user.username, action="export", entity_type="backup",
-                detail=f"Downloaded automatic backup {name}", request=request)
-    db.commit()
-    return FileResponse(str(path), filename=name,
-                        media_type="application/zip" if name.endswith(".zip") else "application/sql")
+    return path
+
+
+@app.post("/settings/backup/auto/restore")
+def restore_auto_backup(request: Request, user: User = Depends(get_current_user),
+                        name: str = Form(""), confirm: str = Form("")):
+    """Restore one of the automatic backups in the background (admin only)."""
+    require_admin(user)
+    if confirm != "RESTORE":
+        return RedirectResponse(url="/settings/backup?error=You+must+type+RESTORE+to+confirm", status_code=302)
+    path = _find_auto_backup(name)
+    username, ip, source = user.username, _client_ip(request), f"automatic backup '{name}'"
+
+    def background():
+        time.sleep(1)  # let the response reach the browser first
+        # Work on a copy: the restore edits the file it is given.
+        fd, tmp = tempfile.mkstemp(suffix=".sql" if name.endswith(".sql") else ".zip")
+        os.close(fd)
+        tmp, missing = Path(tmp), []
+        try:
+            with _backup_lock:
+                if name.endswith(".snapshot"):
+                    missing = autobackup.build_full_zip(path.parent, name, tmp)
+                else:
+                    shutil.copyfile(path, tmp)
+            if name.endswith(".sql"):
+                status = _run_restore(tmp, source=source, username=username, ip=ip)
+            else:
+                status = _restore_zip(tmp, source=source, username=username, ip=ip)
+            if status.get("ok") and missing:
+                status["message"] += (f" WARNING: {len(missing)} uploaded files were damaged or missing "
+                                      f"in the backup and not restored: {', '.join(missing[:5])}")
+                _write_restore_status(status)
+        except Exception as e:
+            _restore_crashed(e, source, username)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    return _start_background_restore(background)
 
 
 @app.get("/settings/backup")
@@ -2419,6 +2516,10 @@ def backup_page(
         raise HTTPException(status_code=403)
     settings, status = _backup_state()
     now = autobackup.now_local()
+    try:
+        folder = _backup_folder(settings)
+    except RuntimeError:
+        folder = None  # unplugged; the page says so
     return templates.TemplateResponse(request, "settings_backup.html", {
         "request": request, "user": user, "msg": msg, "error": error,
         "last_restore": _read_restore_status(),
@@ -2427,7 +2528,12 @@ def backup_page(
         "auto_status": status,
         "auto_problem": autobackup.problem(settings, status, now),
         "auto_next": autobackup.next_scheduled(settings, now).isoformat(timespec="seconds"),
-        "auto_backups": autobackup.list_backups(BACKUP_DIR),
+        "auto_backups": autobackup.list_backups(folder) if folder else [],
+        "auto_used": autobackup.storage_used(folder) if folder else 0,
+        "auto_intervals": autobackup.INTERVALS,
+        "locations": autobackup.list_locations(BACKUP_LOCATIONS_DIR, BACKUP_DIR),
+        "locations_host": BACKUP_LOCATIONS_HOST,
+        "app_uid": os.getuid() if hasattr(os, "getuid") else 10001,
         "auto_keep_max": autobackup.KEEP_MAX,
         "server_zone": now.tzname(),
     })
@@ -2529,6 +2635,26 @@ RESTORE_STARTED_PAGE = """<!DOCTYPE html>
 </html>"""
 
 
+def _restore_zip(zip_path: Path, *, source: str, username: str, ip: str) -> dict:
+    """Restore a full backup zip: its database first, then its files."""
+    sql_fd, sql_path = tempfile.mkstemp(suffix=".sql")
+    try:
+        with zipfile.ZipFile(zip_path) as zf, os.fdopen(sql_fd, "wb") as out:
+            out.write(zf.read(next(n for n in zf.namelist() if n.endswith(".sql"))))
+        return _run_restore(Path(sql_path), source=source, username=username, ip=ip,
+                            zip_path=zip_path)
+    finally:
+        Path(sql_path).unlink(missing_ok=True)
+
+
+def _restore_crashed(error: Exception, source: str, username: str) -> None:
+    """Record a restore that ended with an unexpected error."""
+    logging.getLogger("restore").warning("RESTORE: unexpected error: %s", error)
+    _write_restore_status({"ok": False, "source": source, "by": username,
+                           "started": datetime.now().isoformat(timespec="seconds"),
+                           "message": f"Restore failed unexpectedly: {error}"})
+
+
 def _start_background_restore(target, *args) -> HTMLResponse:
     threading.Thread(target=target, args=args, daemon=True).start()
     return HTMLResponse(content=RESTORE_STARTED_PAGE, status_code=200)
@@ -2565,10 +2691,7 @@ async def restore_database(
         try:
             _run_restore(Path(path), source=source, username=username, ip=ip)
         except Exception as e:
-            logging.getLogger("restore").warning("RESTORE: unexpected error: %s", e)
-            _write_restore_status({"ok": False, "source": source, "by": username,
-                                   "started": datetime.now().isoformat(timespec="seconds"),
-                                   "message": f"Restore failed unexpectedly: {e}"})
+            _restore_crashed(e, source, username)
         finally:
             Path(path).unlink(missing_ok=True)
 
@@ -2635,22 +2758,13 @@ async def restore_full(
     username, ip, source = user.username, _client_ip(request), f"full backup '{zip_file.filename}'"
 
     def background(zpath):
-        log = logging.getLogger("restore")
         time.sleep(1)  # let the response reach the browser first
-        sql_fd, sql_path = tempfile.mkstemp(suffix=".sql")
         try:
-            with zipfile.ZipFile(zpath) as zf, os.fdopen(sql_fd, "wb") as out:
-                out.write(zf.read(sql_names[0]))
-            _run_restore(Path(sql_path), source=source, username=username, ip=ip,
-                         zip_path=Path(zpath), log=log)
+            _restore_zip(Path(zpath), source=source, username=username, ip=ip)
         except Exception as e:
-            log.warning("RESTORE FULL: unexpected error: %s", e)
-            _write_restore_status({"ok": False, "source": source, "by": username,
-                                   "started": datetime.now().isoformat(timespec="seconds"),
-                                   "message": f"Restore failed unexpectedly: {e}"})
+            _restore_crashed(e, source, username)
         finally:
             Path(zpath).unlink(missing_ok=True)
-            Path(sql_path).unlink(missing_ok=True)
 
     return _start_background_restore(background, zip_path)
 

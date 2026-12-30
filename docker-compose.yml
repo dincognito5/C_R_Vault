@@ -62,6 +62,8 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD}
       UPLOAD_DIR: /app/uploads
       BACKUP_DIR: /app/backups
+      BACKUP_LOCATIONS_DIR: /app/backup-locations
+      BACKUP_LOCATIONS_HOST: "${CRVAULT_BACKUP_LOCATIONS:-}"
       HTTPS: "${HTTPS}"
       # Only set if C&R Vault sits behind a reverse proxy (see .env.example).
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
@@ -71,6 +73,10 @@ services:
       # uploads so they never end up inside full backups). By default a Docker
       # volume; set CRVAULT_BACKUP_DIR in .env to use a folder on the host.
       - "${CRVAULT_BACKUP_DIR:-backups}:/app/backups:z"
+      # Folders that can be chosen as the place for automatic backups. Each
+      # folder inside this one (a USB drive, a mounted NAS share, ...) is
+      # offered under Settings -> Backup & Restore.
+      - "${CRVAULT_BACKUP_LOCATIONS:-./backup-locations}:/app/backup-locations"
       # SSL certificate and key, read-only. Not baked into the image (see
       # .dockerignore). If ssl/ has no certificate, the app serves plain HTTP.
       # "z" lets the container read it on SELinux hosts such as RHEL; it is

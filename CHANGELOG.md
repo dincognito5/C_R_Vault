@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.10.0] - 2026-12-30
+
+### Added
+- **Choose where automatic backups are saved**: the built-in storage, or any
+  drive, network share or folder connected in `backup-locations` on the
+  server (`CRVAULT_BACKUP_LOCATIONS` in `.env` sets a different folder). If a
+  drive is unplugged, the backup fails with a warning instead of quietly
+  filling the server's own disk. The Setup Guide has steps for a NAS.
+- **Choose how often**: every 1, 6, 12 or 24 hours.
+- **Incremental backups**: each photo and document is stored once and shared
+  between backups, so after the first backup only new files are copied. Every
+  backup still restores on its own.
+- Restore an automatic backup directly from the list. Downloading one still
+  gives a complete `.zip`.
+
+### Changed
+- "Backups to keep" is now "Days to keep": every backup from the last 24
+  hours, then the last one of each day. Existing settings carry over.
+- The stored files are re-read once a week. A damaged copy is replaced from
+  the original and reported.
+
+### Migration
+- None. Backups made by 1.9.0 stay in the list and can still be used.
+
 ## [1.9.0] - 2026-12-30
 
 ### Added

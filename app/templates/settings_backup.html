@@ -59,11 +59,19 @@
                 <div class="checkbox-row">
                     <input type="checkbox" id="auto-enabled" name="enabled" value="1" {% if auto.enabled %}checked{% endif %}
                            style="width:16px;height:16px;accent-color:var(--accent);">
-                    <label for="auto-enabled" style="text-transform:none;letter-spacing:0;font-size:13px;">Back up every day</label>
+                    <label for="auto-enabled" style="text-transform:none;letter-spacing:0;font-size:13px;">Back up automatically</label>
                 </div>
             </div>
             <div class="form-group">
-                <label>Time (server time, {{ server_zone }})</label>
+                <label>How often</label>
+                <select name="interval">
+                    {% for i in auto_intervals %}
+                    <option value="{{ i }}" {% if i == auto.interval %}selected{% endif %}>{{ {1: 'Every hour', 24: 'Every 24 hours'}.get(i, 'Every %d hours' % i) }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Starting at (server time, {{ server_zone }})</label>
                 <select name="hour">
                     {% for h in range(24) %}
                     <option value="{{ h }}" {% if h == auto.hour %}selected{% endif %}>{{ '%02d:00' % h }}</option>
@@ -71,7 +79,7 @@
                 </select>
             </div>
             <div class="form-group">
-                <label>Backups to keep</label>
+                <label>Days to keep</label>
                 <input type="number" name="keep" min="1" max="{{ auto_keep_max }}" required value="{{ auto.keep }}">
             </div>
             <div class="form-group">
@@ -81,25 +89,79 @@
                     <option value="database" {% if auto.contents == 'database' %}selected{% endif %}>Database only (no photos)</option>
                 </select>
             </div>
+            <div class="form-group">
+                <label>Save to</label>
+                <select name="location">
+                    <option value="">Built-in storage (this server)</option>
+                    {% for loc in locations %}
+                    <option value="{{ loc.name }}" {% if loc.name == auto.location %}selected{% elif not loc.writable %}disabled{% endif %}>{{ loc.name }} ({{ 'not writable' if not loc.writable else 'separate drive or share' if loc.separate else 'same disk as built-in storage' }})</option>
+                    {% endfor %}
+                    {% if auto.location and auto.location not in locations | map(attribute='name') %}
+                    <option value="{{ auto.location }}" selected>{{ auto.location }} (not connected)</option>
+                    {% endif %}
+                </select>
+            </div>
         </div>
+        <p class="text-muted" style="font-size:13px; line-height:1.6; margin-top:12px;">
+            Every backup from the last 24 hours is kept, then the last one of each day.
+            Changing where backups are saved starts a new, complete one there; existing backups stay where they are.
+        </p>
+        <details style="font-size:13px; line-height:1.7; margin-top:8px;">
+            <summary style="cursor:pointer;">Add a drive, network share or folder</summary>
+            <ol class="text-muted" style="padding-left:20px; margin-top:6px;">
+                <li>On the server, connect the drive or share as a folder inside <code>{{ locations_host }}</code>,
+                    or create a folder there. (<code>CRVAULT_BACKUP_LOCATIONS</code> in <code>.env</code> sets a different parent folder.)</li>
+                <li>Let C&amp;R Vault write to it: <code>sudo chown {{ app_uid }} FOLDER</code>.
+                    For a Windows or NAS share, mount it with the option <code>uid={{ app_uid }}</code> instead.</li>
+                <li>Restart with <code>docker compose restart web</code>, then choose it above.</li>
+            </ol>
+        </details>
         <div style="margin-top:14px;"><button type="submit" class="btn btn-primary">Save Settings</button></div>
     </form>
     <form method="post" action="/settings/backup/auto/run" style="margin-top:12px;">
         <button type="submit" class="btn btn-secondary">Back Up Now</button>
     </form>
+    {% if auto_status.ok and auto_status.message %}
+    <p class="text-muted" style="font-size:13px; margin-top:14px;">{{ auto_status.message }}</p>
+    {% endif %}
     {% if auto_backups %}
-    <ul style="font-size:13px; line-height:2; padding-left:20px; margin-top:14px;">
-        {% for name, size in auto_backups %}
-        <li><a href="/settings/backup/auto/{{ name }}" class="text-accent">{{ name }}</a>
-            <span class="text-muted">({{ (size / 1048576) | round(1) }} MB)</span></li>
+    <p style="font-size:13px; margin-top:14px;"><strong>{{ auto_backups | length }} backup{{ '' if auto_backups | length == 1 else 's' }},
+        {{ (auto_used / 1048576) | round(1) }} MB in total.</strong>
+        <span class="text-muted">Photos and documents are stored once and shared between backups. Click one to download it as a complete backup.</span></p>
+    <ul style="font-size:13px; line-height:2; padding-left:20px; margin-top:6px; max-height:260px; overflow-y:auto;">
+        {% for name, _ in auto_backups %}
+        <li><a href="/settings/backup/auto/{{ name }}" class="text-accent">{{ name.rsplit('.', 1)[0] }}</a>
+            <span class="text-muted">({{ 'database only' if name.endswith('.sql') else 'database + files' }})</span></li>
         {% endfor %}
     </ul>
+    <form method="post" action="/settings/backup/auto/restore" style="margin-top:14px;"
+          onsubmit="return document.getElementById('auto-confirm').value === 'RESTORE'
+                    || (alert('Type RESTORE to confirm.'), false)">
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Restore an automatic backup</label>
+                <select name="name">
+                    {% for name, _ in auto_backups %}
+                    <option value="{{ name }}">{{ name.rsplit('.', 1)[0] }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Type RESTORE to confirm</label>
+                <input type="text" name="confirm" id="auto-confirm" placeholder="RESTORE" autocomplete="off"
+                       style="font-family:'IBM Plex Mono',monospace;">
+            </div>
+        </div>
+        <div style="margin-top:14px;"><button type="submit" class="btn btn-danger">&#9888; Restore This Backup</button>
+            <span class="text-muted" style="font-size:13px;">Overwrites all current records.</span></div>
+    </form>
     {% endif %}
+    {% if not auto.location %}
     <p class="text-muted" style="font-size:13px; line-height:1.6; margin-top:14px;">
-        <strong>These are stored on this server.</strong> They protect against mistakes, not against losing the
-        server or its disk, so copy one to another device regularly. To restore one, download it and use the
-        matching section below.
+        <strong>Built-in storage is on this server.</strong> It protects against mistakes, not against losing the
+        server or its disk. Save to a separate drive or share, or download a backup regularly.
     </p>
+    {% endif %}
 </div>
 
 {# ── Restore ── #}

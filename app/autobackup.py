@@ -4,9 +4,16 @@ autobackup.py — Scheduled Backups
 Decides when an automatic backup is due, writes and checks it, and removes
 old ones. The routes and the background thread that use this are in main.py.
 
-Everything lives in the backup folder, including the settings and the result
-of the last run (auto_backup.json). Restoring a database therefore can't
-change the schedule or hide a failure.
+The settings and the result of the last run are in the built-in backup folder
+(auto_backup.json), not the database. Restoring a database therefore can't
+change the schedule or hide a failure. The backups themselves go there too,
+or to a folder the admin chose (a "location", such as a USB drive or NAS).
+
+Backups are incremental. Each one is a small ".snapshot" file (a zip with a
+complete database dump and a list of the uploaded files), and the uploaded
+files are kept once each in FILE_STORE, named by their SHA-256. A photo that
+hasn't changed is therefore not copied again. No backup depends on another
+one: any of them, plus the file store, is enough for a complete restore.
 
 A backup only counts once it is complete: it is written under a temporary
 name, checked, and then renamed. Older backups are removed only after that.
@@ -16,22 +23,30 @@ name, checked, and then renamed. Older backups are removed only after that.
 # Licensed under the PolyForm Noncommercial License 1.0.0 — see LICENSE
 # https://polyformproject.org/licenses/noncommercial/1.0.0
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import threading
+import uuid
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
 
 STATE_FILE = "auto_backup.json"
-NAME_RE = re.compile(r"^crvault_auto_\d{8}_\d{6}\.(zip|sql)$")
-DEFAULTS = {"enabled": True, "hour": 7, "keep": 14, "contents": "full"}
+NAME_RE = re.compile(r"^crvault_auto_\d{8}_\d{6}\.(snapshot|zip|sql)$")
+DEFAULTS = {"enabled": True, "hour": 7, "interval": 24, "keep": 14,
+            "contents": "full", "location": ""}
+INTERVALS = (1, 6, 12, 24)  # hours
+FILE_STORE = "crvault_files"
+FILE_LIST = "files.json"
+MARKER = ".crvault-backups"
+HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 KEEP_MAX = 365
 RETRY_AFTER = timedelta(hours=1)
-STALE_AFTER = timedelta(hours=48)
+VERIFY_EVERY = timedelta(days=7)
 # A full disk would stop the database, so always leave this much free.
 MIN_FREE_BYTES = 1024 ** 3
 
@@ -57,7 +72,17 @@ def clean_settings(raw) -> dict:
             out[key] = value
     if raw.get("contents") in ("full", "database"):
         out["contents"] = raw["contents"]
+    if raw.get("interval") in INTERVALS and not isinstance(raw["interval"], bool):
+        out["interval"] = raw["interval"]
+    if isinstance(raw.get("location"), str) and _valid_location(raw["location"]):
+        out["location"] = raw["location"]
     return out
+
+
+def _valid_location(name: str) -> bool:
+    """True for "" (built-in) or the plain name of a folder."""
+    return (len(name) <= 200 and not name.startswith(".")
+            and not any(ch in name for ch in "/\\:\0"))
 
 
 def load_state(backup_dir: Path) -> tuple:
@@ -96,13 +121,16 @@ def _time(status: dict, key: str) -> Optional[datetime]:
 
 def last_scheduled(settings: dict, now: datetime) -> datetime:
     """The most recent moment a backup should have run."""
-    at = now.replace(hour=settings["hour"], minute=0, second=0, microsecond=0)
-    return at if at <= now else at - timedelta(days=1)
+    step = timedelta(hours=settings["interval"])
+    at = now.replace(hour=settings["hour"], minute=0, second=0, microsecond=0) - timedelta(days=1)
+    while at + step <= now:
+        at += step
+    return at
 
 
 def next_scheduled(settings: dict, now: datetime) -> datetime:
     """The next moment a backup should run."""
-    return last_scheduled(settings, now) + timedelta(days=1)
+    return last_scheduled(settings, now) + timedelta(hours=settings["interval"])
 
 
 def is_due(settings: dict, status: dict, now: datetime) -> bool:
@@ -130,23 +158,147 @@ def problem(settings: dict, status: dict, now: datetime) -> Optional[str]:
     if status.get("ok") is False:
         return f"The last automatic backup failed. {status.get('message', '')}".strip()
     success = _time(status, "last_success")
-    if success and now - success > STALE_AFTER:
-        return f"There has been no automatic backup since {success.strftime('%m/%d/%Y')}."
+    if success and now - success > timedelta(hours=max(2 * settings["interval"], 3)):
+        return f"There has been no automatic backup since {success.strftime('%m/%d/%Y %H:%M')}."
     return None
 
 
-# ── Writing backups ───────────────────────────────────────────────────────────
+# ── Locations ─────────────────────────────────────────────────────────────────
 
-def list_backups(backup_dir: Path) -> list:
-    """Automatic backups, newest first, as (name, size_bytes)."""
+def list_locations(root: Path, backup_dir: Path) -> list:
+    """Folders an admin can choose, as dicts with name, writable and separate.
+
+    "separate" means on another disk or share than the built-in storage.
+    """
     try:
-        found = [p for p in backup_dir.iterdir() if NAME_RE.match(p.name)]
+        entries = sorted(p for p in root.iterdir() if _valid_location(p.name))
+    except OSError:
+        return []
+    found = []
+    for p in entries:
+        try:
+            if p.is_symlink() or not p.is_dir():
+                continue
+            separate = p.stat().st_dev != backup_dir.stat().st_dev
+        except OSError:
+            continue  # e.g. a network share whose server is off
+        found.append({"name": p.name, "writable": os.access(p, os.R_OK | os.W_OK | os.X_OK),
+                      "separate": separate})
+    return found
+
+
+def claim_location(root: Path, name: str) -> None:
+    """Mark a folder as a backup location, checking that it can be written to.
+
+    The marker tells the real drive from the empty folder left behind when it
+    is unplugged. Raises OSError if the folder can't be used.
+    """
+    folder = root / name
+    if not name or not _valid_location(name) or folder.is_symlink() or not folder.is_dir():
+        raise OSError("not a folder in the backup locations")
+    probe = folder / f"{MARKER}.{uuid.uuid4().hex}"
+    probe.write_text("C&R Vault stores backups in this folder.\n", encoding="utf-8")
+    os.replace(probe, folder / MARKER)
+
+
+def destination(settings: dict, backup_dir: Path, root: Path) -> Path:
+    """The folder backups go to. Raises RuntimeError if it isn't there."""
+    name = settings["location"]
+    if not name:
+        return backup_dir
+    folder = root / name
+    try:
+        if not folder.is_symlink() and (folder / MARKER).is_file():
+            return folder
+    except OSError:
+        pass
+    raise RuntimeError(
+        f"The backup location '{name}' is not available. If it is a drive or network share, "
+        "reconnect it and restart C&R Vault. To use a new one, choose it again.")
+
+
+# ── Reading backups ───────────────────────────────────────────────────────────
+
+def list_backups(folder: Path) -> list:
+    """Automatic backups, newest first, as (name, size_bytes).
+
+    The size of an incremental backup doesn't include its uploaded files.
+    """
+    try:
+        found = [p for p in folder.iterdir() if NAME_RE.match(p.name)]
+        # The timestamp in the name decides the order, whatever the file type.
+        return [(p.name, p.stat().st_size)
+                for p in sorted(found, key=lambda p: p.stem, reverse=True)]
     except OSError:  # missing or unreadable: the page must still open
         return []
-    # The timestamp in the name decides the order, whatever the file type.
-    return [(p.name, p.stat().st_size)
-            for p in sorted(found, key=lambda p: p.stem, reverse=True)]
 
+
+def storage_used(folder: Path) -> int:
+    """Total size in bytes of the automatic backups in `folder`."""
+    total = sum(size for _, size in list_backups(folder))
+    for f in _stored_files(folder):
+        try:
+            total += f.stat().st_size
+        except OSError:
+            pass
+    return total
+
+
+def _stored_files(folder: Path) -> list:
+    """Every file in the file store."""
+    try:
+        return [f for sub in (folder / FILE_STORE).iterdir() if sub.is_dir()
+                for f in sub.iterdir() if HASH_RE.match(f.name)]
+    except OSError:
+        return []
+
+
+def _stored_path(folder: Path, digest: str) -> Path:
+    if not HASH_RE.match(digest):
+        raise ValueError("invalid file reference in backup")
+    return folder / FILE_STORE / digest[:2] / digest
+
+
+def _hash_file(path: Path) -> str:
+    with open(path, "rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def read_file_list(snapshot: Path) -> list:
+    """The uploaded files in an incremental backup. Raises if it is damaged."""
+    with zipfile.ZipFile(snapshot) as zf:
+        files = json.loads(zf.read(FILE_LIST))["files"]
+    for entry in files:
+        if not HASH_RE.match(entry["sha256"]) or not isinstance(entry["path"], str):
+            raise ValueError("invalid file list in backup")
+    return files
+
+
+def build_full_zip(folder: Path, name: str, target: Path) -> list:
+    """Turn an incremental backup into an ordinary full backup zip.
+
+    Every file is checked against its SHA-256. Files that are missing or
+    damaged are left out, and their paths returned, so that one bad photo
+    doesn't make the records unrecoverable.
+    """
+    missing = []
+    snapshot = folder / name
+    with zipfile.ZipFile(snapshot) as src, zipfile.ZipFile(target, "w", zipfile.ZIP_STORED) as out:
+        [dump] = [n for n in src.namelist() if n.endswith(".sql")]
+        out.writestr(dump, src.read(dump), zipfile.ZIP_DEFLATED)
+        for entry in read_file_list(snapshot):
+            try:
+                data = _stored_path(folder, entry["sha256"]).read_bytes()
+            except OSError:
+                data = None
+            if data is None or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                missing.append(entry["path"])
+            else:
+                out.writestr("uploads/" + entry["path"], data)
+    return missing
+
+
+# ── Writing backups ───────────────────────────────────────────────────────────
 
 def write_full_zip(target, dump: bytes, stamp: str, upload_dir: Path) -> None:
     """Write a full backup (database dump plus uploaded files) to `target`."""
@@ -167,8 +319,8 @@ def _check_dump(dump: bytes) -> None:
         raise RuntimeError("The database dump is incomplete.")
 
 
-def _check_space(backup_dir: Path, needed: int) -> None:
-    free = shutil.disk_usage(backup_dir).free
+def _check_space(folder: Path, needed: int) -> None:
+    free = shutil.disk_usage(folder).free
     if free - needed < MIN_FREE_BYTES:
         raise RuntimeError(
             f"Not enough disk space: the backup needs up to {needed / 1024**2:.0f} MB, "
@@ -176,7 +328,130 @@ def _check_space(backup_dir: Path, needed: int) -> None:
             "Keep fewer backups or free up space.")
 
 
-def run(backup_dir: Path, upload_dir: Path, dump_database: Callable[[], bytes],
+def _make_private(path: Path, mode: int = 0o600) -> None:
+    """Limit a file to the app. Some drives and shares don't support this."""
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _remove_damaged(folder: Path) -> int:
+    """Re-read every stored file and delete those that no longer match."""
+    damaged = 0
+    for f in _stored_files(folder):
+        if _hash_file(f) != f.name:
+            f.unlink()
+            damaged += 1
+    return damaged
+
+
+def _store_file(folder: Path, source: Path) -> tuple:
+    """Copy one uploaded file into the store. Returns (sha256, was_new)."""
+    store = folder / FILE_STORE
+    incoming = store / "incoming.partial"
+    digest = hashlib.sha256()
+    with open(source, "rb") as src, open(incoming, "wb") as out:
+        _make_private(incoming)
+        while chunk := src.read(1024 * 1024):
+            digest.update(chunk)
+            out.write(chunk)
+        out.flush()
+        os.fsync(out.fileno())
+    name = digest.hexdigest()
+    target = _stored_path(folder, name)
+    if target.exists() and target.stat().st_size == incoming.stat().st_size:
+        incoming.unlink()  # another upload with the same contents
+        return name, False
+    if _hash_file(incoming) != name:
+        raise RuntimeError("A file was damaged while it was being copied.")
+    target.parent.mkdir(exist_ok=True)
+    os.replace(incoming, target)
+    return name, True
+
+
+def _store_uploads(folder: Path, upload_dir: Path, dump_size: int) -> tuple:
+    """Copy new and changed uploads. Returns (file list, new files, new bytes)."""
+    store = folder / FILE_STORE
+    store.mkdir(exist_ok=True)
+    _make_private(store, 0o700)
+
+    # A file with the same path, size and time as in the last backup is
+    # unchanged, provided its stored copy is still there.
+    known = {}
+    for name, _ in list_backups(folder):
+        if name.endswith(".snapshot"):
+            try:
+                known = {e["path"]: e for e in read_file_list(folder / name)}
+                break
+            except Exception:
+                continue  # damaged: try an older one
+    files, changed, needed = [], [], dump_size
+    for f in sorted(upload_dir.rglob("*")) if upload_dir.exists() else []:
+        try:
+            if not f.is_file():
+                continue
+            info = f.stat()
+        except FileNotFoundError:
+            continue
+        entry = {"path": f.relative_to(upload_dir).as_posix(),
+                 "size": info.st_size, "mtime_ns": info.st_mtime_ns}
+        old = known.get(entry["path"])
+        if old and (old["size"], old["mtime_ns"]) == (entry["size"], entry["mtime_ns"]):
+            stored = _stored_path(folder, old["sha256"])
+            if stored.exists() and stored.stat().st_size == entry["size"]:
+                files.append({**entry, "sha256": old["sha256"]})
+                continue
+        changed.append((f, entry))
+        needed += info.st_size
+
+    _check_space(folder, needed)
+    new_files = new_bytes = 0
+    for f, entry in changed:
+        try:
+            digest, was_new = _store_file(folder, f)
+        except FileNotFoundError:
+            if f.exists():
+                raise  # the store is what's missing, not the upload
+            continue  # deleted by a user while the backup was running
+        files.append({**entry, "sha256": digest})
+        if was_new:
+            new_files += 1
+            new_bytes += entry["size"]
+    return files, new_files, new_bytes
+
+
+def _prune(folder: Path, keep_days: int, newest: str, now: datetime) -> None:
+    """Remove old backups, then stored files that no backup uses any more.
+
+    Kept: everything from the last 24 hours, and the last backup of each of
+    the newest `keep_days` days that have one. Counting days with backups,
+    not calendar days, means a long pause never removes anything.
+    """
+    days = {}
+    keep = {newest}  # never pruned, even if a wrong clock dated it early
+    for name, _ in list_backups(folder):  # newest first
+        days.setdefault(name[13:21], name)
+        try:
+            made = datetime.strptime(name[13:28], "%Y%m%d_%H%M%S")
+        except ValueError:
+            continue
+        if abs(now.replace(tzinfo=None) - made) < timedelta(hours=24):
+            keep.add(name)
+    keep.update(days[d] for d in sorted(days, reverse=True)[:keep_days])
+    for name, _ in list_backups(folder):
+        if name not in keep:
+            (folder / name).unlink(missing_ok=True)
+
+    # If any list can't be read, this raises and no stored file is removed.
+    used = {e["sha256"] for name, _ in list_backups(folder) if name.endswith(".snapshot")
+            for e in read_file_list(folder / name)}
+    for f in _stored_files(folder):
+        if f.name not in used:
+            f.unlink(missing_ok=True)
+
+
+def run(find_folder: Callable[[], Path], upload_dir: Path, dump_database: Callable[[], bytes],
         settings: dict, status: dict) -> dict:
     """Make one backup and prune old ones. Returns the new status.
 
@@ -185,53 +460,68 @@ def run(backup_dir: Path, upload_dir: Path, dump_database: Callable[[], bytes],
     """
     started = now_local()
     result = {"last_attempt": started.isoformat(timespec="seconds"),
-              "last_success": status.get("last_success"), "ok": False}
-    partial = None
+              "last_success": status.get("last_success"),
+              "last_verified": status.get("last_verified"), "ok": False}
+    partial, damaged = None, 0
     try:
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        for leftover in backup_dir.glob("crvault_auto_*.partial"):
+        folder = find_folder()
+        folder.mkdir(parents=True, exist_ok=True)
+        for leftover in folder.glob("crvault_auto_*.partial"):
             leftover.unlink(missing_ok=True)  # from a run cut short by a restart
 
         dump = dump_database()
         _check_dump(dump)
         full = settings["contents"] == "full"
-        needed = len(dump)
-        if full and upload_dir.exists():
-            needed += sum(f.stat().st_size for f in upload_dir.rglob("*") if f.is_file())
-        _check_space(backup_dir, needed)
-
         stamp = started.strftime("%Y%m%d_%H%M%S")
-        name = f"crvault_auto_{stamp}.{'zip' if full else 'sql'}"
-        partial = backup_dir / (name + ".partial")
+        name = f"crvault_auto_{stamp}.{'snapshot' if full else 'sql'}"
+        partial = folder / (name + ".partial")
+        summary = ""
+        if full:
+            verified = _time(status, "last_verified")
+            if verified is None or not timedelta(0) <= started - verified < VERIFY_EVERY:
+                # Damaged copies are removed here and made again below.
+                damaged = _remove_damaged(folder)
+                result["last_verified"] = result["last_attempt"]
+            files, new_files, new_bytes = _store_uploads(folder, upload_dir, len(dump))
+            summary = (f" {new_files} new file{'' if new_files == 1 else 's'}"
+                       f" ({new_bytes / 1024**2:.1f} MB), {len(files) - new_files} already stored.")
+        else:
+            _check_space(folder, len(dump))
+
         with open(partial, "wb") as out:
-            os.chmod(partial, 0o600)  # holds personal data and password hashes
+            _make_private(partial)  # holds personal data and password hashes
             if full:
-                write_full_zip(out, dump, stamp, upload_dir)
+                with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+                    zf.writestr(f"crvault_db_{stamp}.sql", dump)
+                    zf.writestr(FILE_LIST, json.dumps({"version": 1, "files": files}))
             else:
                 out.write(dump)
             out.flush()
             os.fsync(out.fileno())
         if full:
             with zipfile.ZipFile(partial) as zf:
-                damaged = zf.testzip()
-            if damaged:
-                raise RuntimeError(f"The backup file is damaged ({damaged}).")
+                bad = zf.testzip()
+            if bad:
+                raise RuntimeError(f"The backup file is damaged ({bad}).")
         elif partial.stat().st_size != len(dump):
             raise RuntimeError("The backup file is incomplete.")
-        os.replace(partial, backup_dir / name)
+        os.replace(partial, folder / name)
     except Exception as e:
-        if partial is not None:
-            partial.unlink(missing_ok=True)
+        try:
+            if partial is not None:
+                partial.unlink(missing_ok=True)
+        except OSError:
+            pass
         result["message"] = str(e)[:400] or type(e).__name__
         return result
 
     result.update(ok=True, last_success=result["last_attempt"], file=name,
-                  message=f"Saved {name}.")
+                  message=f"Saved {name}.{summary}")
+    if damaged:
+        result["message"] += (f" {damaged} stored file(s) had been damaged on the disk and were "
+                              "replaced if the original still exists. The disk may be failing.")
     try:
-        # The new file is never pruned, even if a wrong clock dated it early.
-        others = [n for n, _ in list_backups(backup_dir) if n != name]
-        for old in others[max(settings["keep"] - 1, 0):]:
-            (backup_dir / old).unlink(missing_ok=True)
-    except OSError as e:
-        result["message"] += f" Old backups could not be removed: {e}"
+        _prune(folder, settings["keep"], name, started)
+    except Exception as e:
+        result["message"] += f" Old backups could not be cleaned up: {e}"
     return result

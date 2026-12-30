@@ -15,6 +15,10 @@ ssl/*
 # ...except the database role setup, which is code, not data.
 !db/app-role.sql
 
+# Automatic backups saved to a chosen location
+backup-locations/*
+!backup-locations/.gitkeep
+
 # Backups and release packages (database dumps, full backups with photos)
 *.zip
 
