@@ -171,7 +171,7 @@ st.append(P("3. Managing Firearms",h1)); st.append(HR())
 st.append(P("3.1 Adding a Firearm",h2))
 st.append(P("Click <b>+ Add Firearm</b>. The form is organized into sections: ATF Required Fields, Physical Details, and NFA / C&amp;R.",body))
 st.append(P("<b>ATF Required Fields</b>",h3))
-for l,d in [("Item Number","Sequential, matches your bound book. Auto-generated but editable."),
+for l,d in [("Item Number","Sequential, matches your bound book. The form suggests the number after the highest one in use; you can change it, but each number can be used only once."),
 ("Manufacturer / Importer","Manufacturer; add importer for foreign-made firearms."),
 ("Model / Serial Number","As marked."),
 ("Type","Pistol, Revolver, Rifle, Shotgun, SBR, SBS, Machine Gun, Suppressor, AOW, Other."),

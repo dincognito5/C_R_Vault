@@ -1,14 +1,24 @@
 {% extends "base.html" %}
+{# is_edit: there are values to fill in. is_saved: the record exists (a refused new entry has values but no id). #}
 {% set is_edit = firearm is not none %}
-{% block title %}{% if is_edit %}Edit {{ firearm.manufacturer }} {{ firearm.model }}{% else %}Add Firearm{% endif %}{% endblock %}
-{% block page_title %}{% if is_edit %}Edit Firearm{% else %}Add Firearm{% endif %}{% endblock %}
+{% set is_saved = is_edit and firearm.id is not none %}
+{# After a refused save the disposal date may be blank. Keep the section open if
+   anything else in it is filled in, so saving again can't silently clear it. #}
+{% set show_disposition = is_edit and (firearm.date_disposed or (errors and (
+    firearm.disposition_type or firearm.disposed_to_ffl_id or firearm.disposed_to_individual_id
+    or firearm.disposed_to_name or firearm.disposition_price))) %}
+{% block title %}{% if is_saved %}Edit {{ firearm.manufacturer }} {{ firearm.model }}{% else %}Add Firearm{% endif %}{% endblock %}
+{% block page_title %}{% if is_saved %}Edit Firearm{% else %}Add Firearm{% endif %}{% endblock %}
 {% block topbar_actions %}
-    {% if is_edit %}<a href="/firearms/{{ firearm.id }}" class="btn btn-secondary">&#8592; Cancel</a>
+    {% if is_saved %}<a href="/firearms/{{ firearm.id }}" class="btn btn-secondary">&#8592; Cancel</a>
     {% else %}<a href="/firearms" class="btn btn-secondary">&#8592; Back</a>{% endif %}
 {% endblock %}
 
 {% block content %}
-<form method="post" action="{% if is_edit %}/firearms/{{ firearm.id }}/edit{% else %}/firearms/new{% endif %}">
+{% for error in errors or [] %}
+<div class="alert alert-error">{{ error }}</div>
+{% endfor %}
+<form method="post" action="{% if is_saved %}/firearms/{{ firearm.id }}/edit{% else %}/firearms/new{% endif %}">
 
     <div class="form-section">
         <div class="form-section-title">ATF Required Fields (A&amp;D Record)</div>
@@ -134,14 +144,14 @@
     <div class="form-section">
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:14px;padding-bottom:6px;border-bottom:1px solid var(--border);">
             <input type="checkbox" id="disp-toggle" value="1" onchange="toggleDisp(this.checked)"
-                   {% if is_edit and firearm.date_disposed %}checked{% endif %}
+                   {% if show_disposition %}checked{% endif %}
                    style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer;">
             <span class="form-section-title" style="margin:0;padding:0;border:none;cursor:pointer;"
                   onclick="document.getElementById('disp-toggle').click()">
                 Disposition (item has left collection)
             </span>
         </div>
-        <div id="disp-panel" style="display:{% if is_edit and firearm.date_disposed %}block{% else %}none{% endif %};">
+        <div id="disp-panel" style="display:{% if show_disposition %}block{% else %}none{% endif %};">
             <div class="form-grid">
                 <div class="form-group">
                     <label>Date Disposed</label>
@@ -377,9 +387,9 @@
 
     <div style="display:flex;gap:12px;padding-top:8px;">
         <button type="submit" class="btn btn-primary" style="min-width:160px;">
-            {% if is_edit %}Save Changes{% else %}Add Firearm{% endif %}
+            {% if is_saved %}Save Changes{% else %}Add Firearm{% endif %}
         </button>
-        {% if is_edit %}<a href="/firearms/{{ firearm.id }}" class="btn btn-secondary">Cancel</a>
+        {% if is_saved %}<a href="/firearms/{{ firearm.id }}" class="btn btn-secondary">Cancel</a>
         {% else %}<a href="/firearms" class="btn btn-secondary">Cancel</a>{% endif %}
     </div>
 </form>
@@ -947,7 +957,7 @@ function setDispSource(type) {
     });
 }
 
-{% if is_edit and firearm.date_disposed %}
+{% if show_disposition %}
   {% if firearm.disposed_to_ffl_id %}
     document.getElementById('disp-r-ffl').checked = true; setDispSource('ffl');
   {% elif firearm.disposed_to_individual_id %}

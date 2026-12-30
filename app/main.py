@@ -42,7 +42,7 @@ import tempfile
 import io
 from datetime import date, timedelta, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from typing import Optional, List
 
 from fastapi import (
@@ -52,6 +52,7 @@ from fastapi import (
 from fastapi.responses import HTMLResponse, RedirectResponse, FileResponse, StreamingResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, desc, asc, cast, Integer, case
 
@@ -130,6 +131,78 @@ def _item_number_order():
     )
 
 
+def _content_disposition(disposition: str, filename: Optional[str]) -> str:
+    """Build a Content-Disposition header that is safe for any file name.
+
+    Header values are limited to latin-1, so a name like "\u010cesk\u00e1.pdf"
+    can't go in directly. Browsers use the encoded filename*= form (RFC 6266);
+    the plain filename= is an ASCII fallback for old clients.
+    """
+    name = filename or "file"
+    fallback = re.sub(r'[^A-Za-z0-9 ._()-]', "_", name)
+    return (f'{disposition}; filename="{fallback}"; '
+            f"filename*=UTF-8''{quote(name, safe='', errors='replace')}")
+
+
+def _form_date(form, key: str, label: str, errors: list, required: bool = False) -> Optional[date]:
+    """Read a date from a submitted form.
+
+    Returns None for an empty field. If the value isn't a real date (or is
+    missing but required), a message is added to `errors`, so the caller can
+    show the form again instead of failing or silently dropping the date.
+    """
+    raw = (form.get(key) or "").strip()
+    if not raw:
+        if required:
+            errors.append(f"{label} is required.")
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        errors.append(f"{label} is not a valid date.")
+        return None
+
+
+def _item_number_error(db: Session, number: str, exclude_id: Optional[int] = None) -> Optional[str]:
+    """Say why an item number can't be used, or return None if it can.
+
+    exclude_id is the firearm being edited, which may keep its own number.
+    """
+    limit = Firearm.item_number.type.length
+    if not number:
+        return "Item Number is required."
+    if len(number) > limit:
+        return f"Item Number can be at most {limit} characters."
+    q = db.query(Firearm.id).filter(Firearm.item_number == number)
+    if exclude_id is not None:
+        q = q.filter(Firearm.id != exclude_id)
+    if q.first():
+        return f"Item Number {number} is already in use by another firearm."
+    return None
+
+
+def _ffl_number_error(db: Session, number: str, exclude_id: Optional[int] = None) -> Optional[str]:
+    """Say why an FFL number can't be used, or return None if it can."""
+    q = db.query(FFL.id).filter(FFL.ffl_number == number)
+    if exclude_id is not None:
+        q = q.filter(FFL.id != exclude_id)
+    if q.first():
+        return f"FFL Number {number} is already on file for another dealer."
+    return None
+
+
+# Shown when the database refuses a save for a reason other than a duplicate.
+SAVE_REFUSED = ("The record could not be saved. A linked dealer or individual "
+                "may have been removed. Check the entries and try again.")
+
+
+def _next_item_number(db: Session) -> str:
+    """Suggest the number after the highest numeric item number in use."""
+    used = [int(n) for (n,) in db.query(Firearm.item_number)
+            if n and n.isascii() and n.isdigit()]
+    return f"{max(used, default=0) + 1:04d}"
+
+
 def _safe_upload_path(filename: str) -> Path:
     """Resolve a stored filename to an absolute path, verifying it stays within UPLOAD_DIR.
 
@@ -175,7 +248,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="C&R Vault", version="1.8.1", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.8.2", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -675,6 +748,28 @@ def firearms_list(
 
 # ── Firearms - Add / Edit ─────────────────────────────────────────────────────
 
+def _firearm_form(request: Request, db: Session, user: User, firearm: Optional[Firearm] = None,
+                  errors: Optional[list] = None) -> HTMLResponse:
+    """Render the Add/Edit Firearm form.
+
+    With `errors`, `firearm` holds the refused entries so nothing has to be
+    retyped. It must not be attached to the session, or the queries below
+    would try to save it.
+    """
+    return templates.TemplateResponse(request, "firearm_form.html", {
+        "request": request,
+        "user": user,
+        "firearm": firearm,
+        "errors": errors or [],
+        "ffls": db.query(FFL).order_by(FFL.business_name).all(),
+        "individuals": db.query(Individual).order_by(Individual.last_name).all(),
+        "next_item_number": _next_item_number(db) if firearm is None else None,
+        "firearm_types": [e.value for e in FirearmType],
+        "acquisition_types": [e.value for e in AcquisitionType],
+        "disposition_types": [e.value for e in DispositionType],
+    }, status_code=400 if errors else 200)
+
+
 @app.get("/firearms/new", response_class=HTMLResponse)
 def firearm_new(
     request: Request,
@@ -682,22 +777,7 @@ def firearm_new(
     user: User = Depends(get_current_user)
 ):
     """Render the Add Firearm form with next auto-generated item number."""
-    ffls = db.query(FFL).order_by(FFL.business_name).all()
-    individuals = db.query(Individual).order_by(Individual.last_name).all()
-    # Auto-generate next item number
-    last = db.query(Firearm).order_by(desc(Firearm.id)).first()
-    next_num = f"{(last.id + 1) if last else 1:04d}"
-    return templates.TemplateResponse(request, "firearm_form.html", {
-        "request": request,
-        "user": user,
-        "firearm": None,
-        "ffls": ffls,
-        "individuals": individuals,
-        "next_item_number": next_num,
-        "firearm_types": [e.value for e in FirearmType],
-        "acquisition_types": [e.value for e in AcquisitionType],
-        "disposition_types": [e.value for e in DispositionType],
-    })
+    return _firearm_form(request, db, user)
 
 
 @app.post("/firearms/new")
@@ -751,9 +831,14 @@ async def firearm_create(
         try: return float(v) if v else None
         except: return None
 
-    def opt_date(v):
-        try: return date.fromisoformat(v) if v else None
-        except: return None
+    item_number = item_number.strip()
+    errors = []
+    problem = _item_number_error(db, item_number)
+    if problem:
+        errors.append(problem)
+    dates = {"date_acquired": date_acquired, "tax_stamp_date": tax_stamp_date}
+    acquired_on = _form_date(dates, "date_acquired", "Date Acquired", errors, required=True)
+    tax_stamped_on = _form_date(dates, "tax_stamp_date", "Tax Stamp Date", errors)
 
     # Find matching FirearmType enum
     ft = next((e for e in FirearmType if e.value == firearm_type), FirearmType.OTHER)
@@ -767,7 +852,7 @@ async def firearm_create(
         serial_number=serial_number,
         firearm_type=ft,
         caliber_gauge=caliber_gauge,
-        date_acquired=opt_date(date_acquired),
+        date_acquired=acquired_on,
         acquisition_type=at,
         acquired_from_ffl_id=opt_int(acquired_from_ffl_id),
         acquired_from_individual_id=opt_int(acquired_from_individual_id),
@@ -776,7 +861,7 @@ async def firearm_create(
         acquisition_price=opt_float(acquisition_price),
         is_nfa=bool(is_nfa),
         nfa_transfer_type=nfa_transfer_type or None,
-        tax_stamp_date=opt_date(tax_stamp_date),
+        tax_stamp_date=tax_stamped_on,
         tax_stamp_amount=opt_float(tax_stamp_amount),
         trust_name=trust_name or None,
         is_curio_relic=bool(is_curio_relic),
@@ -797,8 +882,16 @@ async def firearm_create(
         notes=notes or None,
         is_active=True,
     )
+    if errors:
+        return _firearm_form(request, db, user, firearm, errors)
     db.add(firearm)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Someone else saved the same number since the check above.
+        db.rollback()
+        return _firearm_form(request, db, user, firearm,
+                             [_item_number_error(db, item_number) or SAVE_REFUSED])
     db.refresh(firearm)
     write_audit(db, username=user.username, action="create", entity_type="firearm",
                 entity_id=firearm.id,
@@ -871,7 +964,7 @@ def firearm_summary_pdf(
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'inline; filename="{safe_name}_summary.pdf"'},
+        headers={"Content-Disposition": _content_disposition("inline", f"{safe_name}_summary.pdf")},
     )
 
 
@@ -886,18 +979,7 @@ def firearm_edit(
     firearm = db.query(Firearm).filter(Firearm.id == firearm_id).first()
     if not firearm:
         raise HTTPException(status_code=404)
-    ffls = db.query(FFL).order_by(FFL.business_name).all()
-    individuals = db.query(Individual).order_by(Individual.last_name).all()
-    return templates.TemplateResponse(request, "firearm_form.html", {
-        "request": request,
-        "user": user,
-        "firearm": firearm,
-        "ffls": ffls,
-        "individuals": individuals,
-        "firearm_types": [e.value for e in FirearmType],
-        "acquisition_types": [e.value for e in AcquisitionType],
-        "disposition_types": [e.value for e in DispositionType],
-    })
+    return _firearm_form(request, db, user, firearm)
 
 
 @app.post("/firearms/{firearm_id}/edit")
@@ -922,58 +1004,89 @@ async def firearm_update(
     def opt_float(v):
         try: return float(v) if v else None
         except: return None
-    def opt_date(v):
-        try: return date.fromisoformat(v) if v else None
-        except: return None
+
+    # Check everything before touching the record, so a refused save can't
+    # leave a half-changed bound book entry.
+    item_number = f("item_number", firearm.item_number).strip()
+    errors = []
+    problem = _item_number_error(db, item_number, exclude_id=firearm_id)
+    if problem:
+        errors.append(problem)
+    date_acquired = _form_date(form, "date_acquired", "Date Acquired", errors, required=True)
+    tax_stamp_date = _form_date(form, "tax_stamp_date", "Tax Stamp Date", errors)
+    last_valued_date = _form_date(form, "last_valued_date", "Last Valued Date", errors)
+    date_disposed = _form_date(form, "date_disposed", "Date Disposed", errors)
 
     ft = next((e for e in FirearmType if e.value == f("firearm_type")), FirearmType.OTHER)
     at = next((e for e in AcquisitionType if e.value == f("acquisition_type")), AcquisitionType.PURCHASE)
     dt = next((e for e in DispositionType if e.value == f("disposition_type")), None) if f("disposition_type") else None
 
-    firearm.item_number = f("item_number", firearm.item_number)
-    firearm.manufacturer = f("manufacturer")
-    firearm.importer = f("importer") or None
-    firearm.model = f("model")
-    firearm.serial_number = f("serial_number")
-    firearm.firearm_type = ft
-    firearm.caliber_gauge = f("caliber_gauge")
-    firearm.date_acquired = opt_date(f("date_acquired"))
-    firearm.acquisition_type = at
-    firearm.acquired_from_ffl_id = opt_int(f("acquired_from_ffl_id"))
-    firearm.acquired_from_individual_id = opt_int(f("acquired_from_individual_id"))
-    firearm.acquired_from_name = f("acquired_from_name") or None
-    firearm.acquired_from_address = f("acquired_from_address") or None
-    firearm.acquisition_price = opt_float(f("acquisition_price"))
-    firearm.is_nfa = bool(f("is_nfa"))
-    firearm.nfa_transfer_type = f("nfa_transfer_type") or None
-    firearm.tax_stamp_date = opt_date(f("tax_stamp_date"))
-    firearm.tax_stamp_amount = opt_float(f("tax_stamp_amount"))
-    firearm.trust_name = f("trust_name") or None
-    firearm.is_curio_relic = bool(f("is_curio_relic"))
-    firearm.cr_eligibility_note = f("cr_eligibility_note") or None
-    firearm.country_of_manufacture = f("country_of_manufacture") or None
-    firearm.barrel_length = f("barrel_length") or None
-    firearm.overall_length = f("overall_length") or None
-    firearm.finish = f("finish") or None
-    firearm.stock_grip = f("stock_grip") or None
-    firearm.action = f("action") or None
-    firearm.capacity = opt_int(f("capacity"))
-    firearm.year_of_manufacture = f("year_of_manufacture") or None
-    firearm.condition = f("condition") or None
-    firearm.condition_notes = f("condition_notes") or None
-    firearm.current_value = opt_float(f("current_value"))
-    firearm.last_valued_date = opt_date(f("last_valued_date"))
-    firearm.location = f("location") or None
-    firearm.listing_url = _clean_url(f("listing_url"))
-    firearm.notes = f("notes") or None
-    firearm.date_disposed = opt_date(f("date_disposed"))
-    firearm.disposition_type = dt
-    firearm.disposed_to_ffl_id = opt_int(f("disposed_to_ffl_id"))
-    firearm.disposed_to_individual_id = opt_int(f("disposed_to_individual_id"))
-    firearm.disposed_to_name = f("disposed_to_name") or None
-    firearm.disposed_to_address = f("disposed_to_address") or None
-    firearm.disposition_price = opt_float(f("disposition_price"))
-    firearm.is_active = not bool(firearm.date_disposed)
+    def apply(firearm):
+        """Copy the submitted values onto the record."""
+        firearm.item_number = item_number
+        firearm.manufacturer = f("manufacturer")
+        firearm.importer = f("importer") or None
+        firearm.model = f("model")
+        firearm.serial_number = f("serial_number")
+        firearm.firearm_type = ft
+        firearm.caliber_gauge = f("caliber_gauge")
+        firearm.date_acquired = date_acquired
+        firearm.acquisition_type = at
+        firearm.acquired_from_ffl_id = opt_int(f("acquired_from_ffl_id"))
+        firearm.acquired_from_individual_id = opt_int(f("acquired_from_individual_id"))
+        firearm.acquired_from_name = f("acquired_from_name") or None
+        firearm.acquired_from_address = f("acquired_from_address") or None
+        firearm.acquisition_price = opt_float(f("acquisition_price"))
+        firearm.is_nfa = bool(f("is_nfa"))
+        firearm.nfa_transfer_type = f("nfa_transfer_type") or None
+        firearm.tax_stamp_date = tax_stamp_date
+        firearm.tax_stamp_amount = opt_float(f("tax_stamp_amount"))
+        firearm.trust_name = f("trust_name") or None
+        firearm.is_curio_relic = bool(f("is_curio_relic"))
+        firearm.cr_eligibility_note = f("cr_eligibility_note") or None
+        firearm.country_of_manufacture = f("country_of_manufacture") or None
+        firearm.barrel_length = f("barrel_length") or None
+        firearm.overall_length = f("overall_length") or None
+        firearm.finish = f("finish") or None
+        firearm.stock_grip = f("stock_grip") or None
+        firearm.action = f("action") or None
+        firearm.capacity = opt_int(f("capacity"))
+        firearm.year_of_manufacture = f("year_of_manufacture") or None
+        firearm.condition = f("condition") or None
+        firearm.condition_notes = f("condition_notes") or None
+        firearm.current_value = opt_float(f("current_value"))
+        firearm.last_valued_date = last_valued_date
+        firearm.location = f("location") or None
+        firearm.listing_url = _clean_url(f("listing_url"))
+        firearm.notes = f("notes") or None
+        firearm.date_disposed = date_disposed
+        firearm.disposition_type = dt
+        firearm.disposed_to_ffl_id = opt_int(f("disposed_to_ffl_id"))
+        firearm.disposed_to_individual_id = opt_int(f("disposed_to_individual_id"))
+        firearm.disposed_to_name = f("disposed_to_name") or None
+        firearm.disposed_to_address = f("disposed_to_address") or None
+        firearm.disposition_price = opt_float(f("disposition_price"))
+        firearm.is_active = not bool(firearm.date_disposed)
+
+    def refuse(firearm, messages):
+        """Show the form again with the entries kept and nothing saved."""
+        db.expunge(firearm)
+        apply(firearm)
+        return _firearm_form(request, db, user, firearm, messages)
+
+    if errors:
+        return refuse(firearm, errors)
+    apply(firearm)
+    try:
+        db.flush()
+    except IntegrityError:
+        # Someone else saved the same number since the check above.
+        db.rollback()
+        message = _item_number_error(db, item_number, exclude_id=firearm_id) or SAVE_REFUSED
+        firearm = db.query(Firearm).filter(Firearm.id == firearm_id).first()
+        if not firearm:
+            raise HTTPException(status_code=404)
+        return refuse(firearm, [message])
 
     write_audit(db, username=user.username, action="update", entity_type="firearm",
                 entity_id=firearm_id,
@@ -1166,7 +1279,7 @@ def serve_attachment(
     return Response(
         content=data,
         media_type=att.mime_type or "application/octet-stream",
-        headers={"Content-Disposition": f'inline; filename="{att.original_filename}"'},
+        headers={"Content-Disposition": _content_disposition("inline", att.original_filename)},
     )
 
 
@@ -1286,9 +1399,16 @@ async def ffl_create(
     form = await request.form()
     def f(k): return form.get(k, "") or None
 
+    ffl_number = form.get("ffl_number", "").strip()
+    errors = []
+    problem = _ffl_number_error(db, ffl_number)
+    if problem:
+        errors.append(problem)
+    expiration_date = _form_date(form, "expiration_date", "License Expiration Date", errors)
+
     ffl = FFL(
         business_name=form.get("business_name", ""),
-        ffl_number=form.get("ffl_number", ""),
+        ffl_number=ffl_number,
         license_type=f("license_type"),
         contact_name=f("contact_name"),
         phone=f("phone"),
@@ -1298,11 +1418,21 @@ async def ffl_create(
         city=f("city"),
         state=f("state"),
         zip_code=f("zip_code"),
-        expiration_date=date.fromisoformat(form.get("expiration_date")) if form.get("expiration_date") else None,
+        expiration_date=expiration_date,
         notes=f("notes"),
     )
-    db.add(ffl)
-    db.commit()
+    if not errors:
+        db.add(ffl)
+        try:
+            db.commit()
+        except IntegrityError:
+            # Someone else saved the same number since the check above.
+            db.rollback()
+            errors.append(_ffl_number_error(db, ffl_number) or SAVE_REFUSED)
+    if errors:
+        return templates.TemplateResponse(request, "ffl_form.html", {
+            "request": request, "user": user, "ffl": ffl, "errors": errors
+        }, status_code=400)
     db.refresh(ffl)
     write_audit(db, username=user.username, action="create", entity_type="ffl",
                 entity_id=ffl.id, detail=f"Added FFL {ffl.business_name}", request=request)
@@ -1364,23 +1494,54 @@ async def ffl_update(
     form = await request.form()
     def f(k): return form.get(k, "") or None
 
+    ffl_number = form.get("ffl_number", ffl.ffl_number).strip()
+    errors = []
+    problem = _ffl_number_error(db, ffl_number, exclude_id=ffl_id)
+    if problem:
+        errors.append(problem)
+    expiration_date = _form_date(form, "expiration_date", "License Expiration Date", errors)
+
     # Capture prior license identity before overwriting, to detect a renewal.
     old_number = ffl.ffl_number
     old_expiration = ffl.expiration_date
 
-    ffl.business_name = form.get("business_name", ffl.business_name)
-    ffl.ffl_number = form.get("ffl_number", ffl.ffl_number)
-    ffl.license_type = f("license_type")
-    ffl.contact_name = f("contact_name")
-    ffl.phone = f("phone")
-    ffl.email = f("email")
-    ffl.address_line1 = f("address_line1")
-    ffl.address_line2 = f("address_line2")
-    ffl.city = f("city")
-    ffl.state = f("state")
-    ffl.zip_code = f("zip_code")
-    ffl.expiration_date = date.fromisoformat(form.get("expiration_date")) if form.get("expiration_date") else None
-    ffl.notes = f("notes")
+    def apply(ffl):
+        """Copy the submitted values onto the record."""
+        ffl.business_name = form.get("business_name", ffl.business_name)
+        ffl.ffl_number = ffl_number
+        ffl.license_type = f("license_type")
+        ffl.contact_name = f("contact_name")
+        ffl.phone = f("phone")
+        ffl.email = f("email")
+        ffl.address_line1 = f("address_line1")
+        ffl.address_line2 = f("address_line2")
+        ffl.city = f("city")
+        ffl.state = f("state")
+        ffl.zip_code = f("zip_code")
+        ffl.expiration_date = expiration_date
+        ffl.notes = f("notes")
+
+    def refuse(ffl, errors):
+        """Show the form again with the entries kept and nothing saved."""
+        db.expunge(ffl)
+        apply(ffl)
+        return templates.TemplateResponse(request, "ffl_form.html", {
+            "request": request, "user": user, "ffl": ffl, "errors": errors
+        }, status_code=400)
+
+    if errors:
+        return refuse(ffl, errors)
+    apply(ffl)
+    try:
+        db.flush()
+    except IntegrityError:
+        # Someone else saved the same number since the check above.
+        db.rollback()
+        message = _ffl_number_error(db, ffl_number, exclude_id=ffl_id) or SAVE_REFUSED
+        ffl = db.query(FFL).filter(FFL.id == ffl_id).first()
+        if not ffl:
+            raise HTTPException(status_code=404)
+        return refuse(ffl, [message])
 
     # If the license number or expiration changed, record the prior values as
     # a renewal-history entry so the full chain of license numbers is kept.
@@ -1527,11 +1688,15 @@ async def individual_create(
     form = await request.form()
     def f(k): return form.get(k, "") or None
 
+    errors = []
+    date_of_birth = _form_date(form, "date_of_birth", "Date of Birth", errors)
+    dl_expiration = _form_date(form, "dl_expiration", "DL Expiration Date", errors)
+
     ind = Individual(
         first_name=form.get("first_name", ""),
         last_name=form.get("last_name", ""),
         middle_name=f("middle_name"),
-        date_of_birth=date.fromisoformat(form.get("date_of_birth")) if form.get("date_of_birth") else None,
+        date_of_birth=date_of_birth,
         phone=f("phone"),
         email=f("email"),
         address_line1=f("address_line1"),
@@ -1541,9 +1706,13 @@ async def individual_create(
         zip_code=f("zip_code"),
         dl_number=f("dl_number"),
         dl_state=f("dl_state"),
-        dl_expiration=date.fromisoformat(form.get("dl_expiration")) if form.get("dl_expiration") else None,
+        dl_expiration=dl_expiration,
         notes=f("notes"),
     )
+    if errors:
+        return templates.TemplateResponse(request, "individual_form.html", {
+            "request": request, "user": user, "individual": ind, "errors": errors
+        }, status_code=400)
     db.add(ind)
     db.commit()
     db.refresh(ind)
@@ -1608,10 +1777,17 @@ async def individual_update(
     form = await request.form()
     def f(k): return form.get(k, "") or None
 
+    errors = []
+    date_of_birth = _form_date(form, "date_of_birth", "Date of Birth", errors)
+    dl_expiration = _form_date(form, "dl_expiration", "DL Expiration Date", errors)
+    if errors:
+        # Detach the record so the entries shown again are never saved.
+        db.expunge(ind)
+
     ind.first_name = form.get("first_name", ind.first_name)
     ind.last_name = form.get("last_name", ind.last_name)
     ind.middle_name = f("middle_name")
-    ind.date_of_birth = date.fromisoformat(form.get("date_of_birth")) if form.get("date_of_birth") else None
+    ind.date_of_birth = date_of_birth
     ind.phone = f("phone")
     ind.email = f("email")
     ind.address_line1 = f("address_line1")
@@ -1621,8 +1797,12 @@ async def individual_update(
     ind.zip_code = f("zip_code")
     ind.dl_number = f("dl_number")
     ind.dl_state = f("dl_state")
-    ind.dl_expiration = date.fromisoformat(form.get("dl_expiration")) if form.get("dl_expiration") else None
+    ind.dl_expiration = dl_expiration
     ind.notes = f("notes")
+    if errors:
+        return templates.TemplateResponse(request, "individual_form.html", {
+            "request": request, "user": user, "individual": ind, "errors": errors
+        }, status_code=400)
 
     write_audit(db, username=user.username, action="update", entity_type="individual",
                 entity_id=ind.id,
@@ -1828,6 +2008,15 @@ def _share_value(f, key):
     return ""
 
 
+def _csv_safe(value: str) -> str:
+    """Stop a spreadsheet from running a cell as a formula.
+
+    Text starting with one of these characters is evaluated when the CSV is
+    opened, so it gets a leading apostrophe, which marks it as plain text.
+    """
+    return "'" + value if value.startswith(("=", "+", "-", "@", "\t", "\r")) else value
+
+
 @app.get("/reports/share-list")
 def report_share_list(
     request: Request,
@@ -1862,7 +2051,7 @@ def report_share_list(
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow([label for _, label in fields])
-        w.writerows(rows)
+        w.writerows([_csv_safe(v) for v in row] for row in rows)
         # UTF-8 BOM so Excel opens accented names (e.g. Fabrica de Armas) correctly
         content = ("\ufeff" + buf.getvalue()).encode("utf-8")
         media_type, ext = "text/csv; charset=utf-8", "csv"

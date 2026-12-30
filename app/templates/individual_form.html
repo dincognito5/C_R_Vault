@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{# is_edit: there are values to fill in. is_saved: the record exists (a refused new entry has values but no id). #}
 {% set is_edit = individual is not none %}
-{% block title %}{% if is_edit %}Edit {{ individual.first_name }} {{ individual.last_name }}{% else %}Add Individual{% endif %}{% endblock %}
-{% block page_title %}{% if is_edit %}Edit Individual{% else %}Add Individual{% endif %}{% endblock %}
+{% set is_saved = is_edit and individual.id is not none %}
+{% block title %}{% if is_saved %}Edit {{ individual.first_name }} {{ individual.last_name }}{% else %}Add Individual{% endif %}{% endblock %}
+{% block page_title %}{% if is_saved %}Edit Individual{% else %}Add Individual{% endif %}{% endblock %}
 {% block topbar_actions %}
-    {% if is_edit %}
+    {% if is_saved %}
         <a href="/individuals/{{ individual.id }}" class="btn btn-secondary">← Cancel</a>
     {% else %}
         <a href="/individuals" class="btn btn-secondary">← Back</a>
@@ -13,7 +15,10 @@
 {% set states = ['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'] %}
 
 {% block content %}
-<form method="post" action="{% if is_edit %}/individuals/{{ individual.id }}/edit{% else %}/individuals/new{% endif %}">
+{% for error in errors or [] %}
+<div class="alert alert-error">{{ error }}</div>
+{% endfor %}
+<form method="post" action="{% if is_saved %}/individuals/{{ individual.id }}/edit{% else %}/individuals/new{% endif %}">
     <div class="form-section">
         <div class="form-section-title">Personal Information</div>
         <div class="form-grid">
@@ -116,9 +121,9 @@
 
     <div style="display: flex; gap: 12px;">
         <button type="submit" class="btn btn-primary">
-            {% if is_edit %}Save Changes{% else %}Save Individual{% endif %}
+            {% if is_saved %}Save Changes{% else %}Save Individual{% endif %}
         </button>
-        {% if is_edit %}
+        {% if is_saved %}
         <a href="/individuals/{{ individual.id }}" class="btn btn-secondary">Cancel</a>
         {% else %}
         <a href="/individuals" class="btn btn-secondary">Cancel</a>

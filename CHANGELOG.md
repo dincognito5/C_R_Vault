@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.8.2] - 2026-12-30
+
+### Security
+- The shareable list CSV no longer lets a spreadsheet run a cell as a
+  formula. Text starting with `=`, `+`, `-` or `@` gets a leading apostrophe.
+
+### Changed
+- Add Firearm suggests the number after the highest item number in use.
+  Before, it was based on the internal record id and could suggest a number
+  that was already taken.
+
+### Fixed
+- Saving a firearm with an item number that is already in use, or an FFL with
+  a license number that is already on file, showed a server error. The form
+  now comes back with a message and keeps the entries. The same applies to
+  item numbers over 20 characters.
+- Invalid dates on the firearm, FFL and individual forms no longer cause a
+  server error. On the firearm form, an invalid disposal, tax stamp or
+  valuation date was silently dropped, and an invalid disposal date marked a
+  disposed firearm as active again. The form now reports the date and changes
+  nothing.
+- Attachments with accented or other non-Latin file names can be opened, and
+  so can the summary PDF of a firearm with such a maker or model.
+
+---
+
 ## [1.8.1] - 2026-12-14
 
 ### Changed

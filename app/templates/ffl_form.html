@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{# is_edit: there are values to fill in. is_saved: the record exists (a refused new entry has values but no id). #}
 {% set is_edit = ffl is not none %}
-{% block title %}{% if is_edit %}Edit {{ ffl.business_name }}{% else %}Add FFL{% endif %}{% endblock %}
-{% block page_title %}{% if is_edit %}Edit FFL{% else %}Add FFL{% endif %}{% endblock %}
+{% set is_saved = is_edit and ffl.id is not none %}
+{% block title %}{% if is_saved %}Edit {{ ffl.business_name }}{% else %}Add FFL{% endif %}{% endblock %}
+{% block page_title %}{% if is_saved %}Edit FFL{% else %}Add FFL{% endif %}{% endblock %}
 {% block topbar_actions %}
-    {% if is_edit %}
+    {% if is_saved %}
         <a href="/ffls/{{ ffl.id }}" class="btn btn-secondary">← Cancel</a>
     {% else %}
         <a href="/ffls" class="btn btn-secondary">← Back</a>
@@ -13,7 +15,10 @@
 {% set states = ['AL','AK','AZ','AR','CA','CO','CT','DE','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME','MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI','SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY'] %}
 
 {% block content %}
-<form method="post" action="{% if is_edit %}/ffls/{{ ffl.id }}/edit{% else %}/ffls/new{% endif %}" id="ffl-form">
+{% for error in errors or [] %}
+<div class="alert alert-error">{{ error }}</div>
+{% endfor %}
+<form method="post" action="{% if is_saved %}/ffls/{{ ffl.id }}/edit{% else %}/ffls/new{% endif %}" id="ffl-form">
     <div class="form-section">
         <div class="form-section-title">FFL / Dealer Information</div>
         <div class="form-grid">
@@ -121,9 +126,9 @@
     </div>
     <div style="display: flex; gap: 12px;">
         <button type="submit" class="btn btn-primary">
-            {% if is_edit %}Save Changes{% else %}Save FFL{% endif %}
+            {% if is_saved %}Save Changes{% else %}Save FFL{% endif %}
         </button>
-        {% if is_edit %}
+        {% if is_saved %}
         <a href="/ffls/{{ ffl.id }}" class="btn btn-secondary">Cancel</a>
         {% else %}
         <a href="/ffls" class="btn btn-secondary">Cancel</a>
