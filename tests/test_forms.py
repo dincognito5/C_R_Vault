@@ -304,3 +304,71 @@ def test_hidden_disposition_is_not_submitted_from_the_add_form(client, db):
     assert '<fieldset id="disp-fields" data-new="1" disabled' in page
     page = client.get(f"/firearms/{_add(client)}/edit").text
     assert '<fieldset id="disp-fields" style' in page
+
+
+# ── Addresses in the A&D record ──────────────────────────────────────────────
+
+ADDRESS = {"address_line1": "12 Fake Rd", "address_line2": "Unit 3", "city": "Sampletown",
+           "state": "OH", "zip_code": "00000"}
+PRINTED = "12 Fake Rd, Unit 3, Sampletown, OH 00000"
+
+
+@pytest.fixture
+def ad_record(db, monkeypatch):
+    """Return a function that gives the A&D record's table cells for one firearm."""
+    import re
+    from types import SimpleNamespace
+    import app.reports as reports
+    monkeypatch.setattr(reports, "WEASYPRINT_AVAILABLE", False)
+
+    def cells(fid):
+        db.expire_all()
+        user = SimpleNamespace(username="u", full_name="U", ffl_number="", phone="")
+        html = reports.generate_ad_record([db.get(Firearm, fid)], user).decode("utf-8")
+        row = re.findall(r"<td>(.*?)</td>", html, re.S)
+        return {"from": row[7], "from_address": row[8], "to": row[10], "to_address": row[11]}
+    return cells
+
+
+def _party(client, kind):
+    data = {"business_name": "Fake Shop", "ffl_number": "1-23-456-07-1A-12345",
+            "first_name": "Pat", "last_name": "Example", **ADDRESS}
+    r = client.post(f"/{kind}/new", data=data)
+    return r.headers["location"].rsplit("/", 1)[1]
+
+
+@pytest.mark.parametrize("kind,field", [("ffls", "ffl_id"), ("individuals", "individual_id")])
+def test_ad_record_prints_the_address_of_a_linked_party(client, db, ad_record, kind, field):
+    pid = _party(client, kind)
+    fid = _add(client, date_disposed="2026-03-04", disposition_type="Sale",
+               **{f"acquired_from_{field}": pid, f"disposed_to_{field}": pid})
+    row = ad_record(fid)
+    assert row["from_address"] == PRINTED and row["to_address"] == PRINTED
+    assert client.get(f"/firearms/{fid}").text.count(PRINTED) == 2
+
+
+def test_other_source_and_recipient_addresses_can_be_entered(client, db, ad_record):
+    entry = {"acquired_from_name": "Pat", "acquired_from_address": "1 Fake St",
+             "date_disposed": "2026-03-04", "disposition_type": "Sale",
+             "disposed_to_name": "Sam", "disposed_to_address": "2 Fake St"}
+    fid = _add(client, **entry)
+    row = ad_record(fid)
+    assert (row["from_address"], row["to_address"]) == ("1 Fake St", "2 Fake St")
+    page = client.get(f"/firearms/{fid}/edit").text
+    assert 'value="1 Fake St"' in page and 'value="2 Fake St"' in page
+    # An address typed along with a new name belongs to the new person.
+    entry.update(disposed_to_name="Kim", disposed_to_address="3 Fake St")
+    client.post(f"/firearms/{fid}/edit", data=_firearm(**entry))
+    assert ad_record(fid)["to_address"] == "3 Fake St"
+
+
+def test_address_does_not_follow_a_changed_source(client, db, ad_record):
+    fid = _add(client, acquired_from_name="Pat", acquired_from_address="1 Fake St")
+    pid = _party(client, "individuals")
+    client.post(f"/firearms/{fid}/edit", data=_firearm(acquired_from_individual_id=pid))
+    assert ad_record(fid)["from_address"] == PRINTED
+
+
+def test_too_long_address_is_a_form_error(client, db):
+    r = client.post("/firearms/new", data=_firearm(acquired_from_address="x" * 401))
+    assert r.status_code == 400 and "at most 400" in r.text

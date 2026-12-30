@@ -64,7 +64,10 @@ from app.auth import (
     is_placeholder, MIN_PASSWORD_LENGTH,
     token_for, revoke_sessions,
 )
-from app.reports import generate_ad_record, generate_insurance_report, generate_firearm_summary
+from app.reports import (
+    generate_ad_record, generate_insurance_report, generate_firearm_summary,
+    source_address, dest_address,
+)
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -248,7 +251,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="C&R Vault", version="1.8.3", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.8.4", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -836,18 +839,23 @@ def _read_firearm_form(db: Session, form, exclude_id: Optional[int] = None) -> t
                 "overall_length", "finish", "stock_grip", "action", "year_of_manufacture",
                 "condition", "condition_notes", "location", "notes", "disposed_to_name"):
         values[key] = f(key) or None
-    # The form has no address inputs, so these are normally absent.
-    for key in ("acquired_from_address", "disposed_to_address"):
+    # Addresses are only submitted for an "Other" source or recipient. For a
+    # linked dealer or individual, the address on their own record is used.
+    for key, label in (("acquired_from_address", "Acquired From Address"),
+                       ("disposed_to_address", "Disposed To Address")):
         if key in form:
             values[key] = f(key) or None
+            limit = getattr(Firearm, key).type.length
+            if len(f(key)) > limit:
+                errors.append(f"{label} can be at most {limit} characters.")
     values["is_active"] = not values["date_disposed"]
 
     # A new firearm with disposition details but no date would be saved as
     # still in the collection.
     if exclude_id is None and not f("date_disposed") and any(
-            values[k] is not None for k in ("disposition_type", "disposed_to_ffl_id",
-                                            "disposed_to_individual_id", "disposed_to_name",
-                                            "disposition_price")):
+            values.get(k) is not None for k in (
+                "disposition_type", "disposed_to_ffl_id", "disposed_to_individual_id",
+                "disposed_to_name", "disposed_to_address", "disposition_price")):
         errors.append("Date Disposed is required to record a disposition.")
     return values, errors
 
@@ -918,6 +926,8 @@ def firearm_detail(
         "request": request,
         "user": user,
         "firearm": firearm,
+        "source_address": source_address(firearm),
+        "dest_address": dest_address(firearm),
     })
 
 

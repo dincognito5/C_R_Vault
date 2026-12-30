@@ -174,6 +174,31 @@ def _dest_name(firearm: Firearm) -> str:
     return firearm.disposed_to_name or ""
 
 
+def _party_address(stored, party) -> str:
+    """Return the address to show for one side of a transfer.
+
+    An address stored on the firearm itself wins. Otherwise it is the address
+    on file for the linked dealer or individual.
+    """
+    if stored or party is None:
+        return stored or ""
+    state_zip = " ".join(filter(None, [party.state, party.zip_code]))
+    return ", ".join(filter(None, [party.address_line1, party.address_line2,
+                                   party.city, state_zip]))
+
+
+def source_address(firearm: Firearm) -> str:
+    """Return the address of whoever a firearm was acquired from."""
+    return _party_address(firearm.acquired_from_address,
+                          firearm.acquired_from_ffl or firearm.acquired_from_individual)
+
+
+def dest_address(firearm: Firearm) -> str:
+    """Return the address of whoever a firearm was disposed to."""
+    return _party_address(firearm.disposed_to_address,
+                          firearm.disposed_to_ffl or firearm.disposed_to_individual)
+
+
 def generate_ad_record(
     firearms: List[Firearm],
     user: User,
@@ -207,10 +232,10 @@ def generate_ad_record(
             <td>{_e(f.caliber_gauge)}</td>
             <td>{f.date_acquired.strftime('%m/%d/%Y') if f.date_acquired else ''}</td>
             <td>{_e(_source_name(f))}</td>
-            <td>{_e(f.acquired_from_address)}</td>
+            <td>{_e(source_address(f))}</td>
             <td>{f.date_disposed.strftime('%m/%d/%Y') if f.date_disposed else ''}</td>
             <td>{_e(_dest_name(f))}</td>
-            <td>{_e(f.disposed_to_address)}</td>
+            <td>{_e(dest_address(f))}</td>
             <td>{_e(f.notes)}</td>
         </tr>"""
 

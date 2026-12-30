@@ -84,10 +84,10 @@
                 {% endif %}
             </div>
         </div>
-        {% if firearm.acquired_from_address %}
+        {% if source_address %}
         <div class="detail-item">
             <label>Acquired From Address</label>
-            <div class="value">{{ firearm.acquired_from_address }}</div>
+            <div class="value">{{ source_address }}</div>
         </div>
         {% endif %}
     </div>
@@ -118,6 +118,12 @@
                 {% endif %}
             </div>
         </div>
+        {% if dest_address %}
+        <div class="detail-item">
+            <label>Disposed To Address</label>
+            <div class="value">{{ dest_address }}</div>
+        </div>
+        {% endif %}
         {% if firearm.disposition_price %}
         <div class="detail-item">
             <label>Disposition Price</label>

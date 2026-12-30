@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.8.4] - 2026-12-30
+
+### Added
+- Address fields on the firearm form for an "Other" source or recipient.
+- The firearm page shows the recipient's address.
+
+### Fixed
+- **The address columns of the A&D record were blank** for firearms entered
+  through the app, even when the linked dealer or individual had an address
+  on file. The record now prints that address. Existing firearms are covered
+  too, with no changes to them. **Create a new A&D record and look for blank
+  addresses**: add missing ones to the dealer or individual, or edit the
+  firearm if the source or recipient is "Other".
+
+---
+
 ## [1.8.3] - 2026-12-30
 
 ### Fixed

@@ -6,7 +6,7 @@
    anything else in it is filled in, so saving again can't silently clear it. #}
 {% set show_disposition = is_edit and (firearm.date_disposed or (errors and (
     firearm.disposition_type or firearm.disposed_to_ffl_id or firearm.disposed_to_individual_id
-    or firearm.disposed_to_name or firearm.disposition_price))) %}
+    or firearm.disposed_to_name or firearm.disposed_to_address or firearm.disposition_price))) %}
 {% block title %}{% if is_saved %}Edit {{ firearm.manufacturer }} {{ firearm.model }}{% else %}Add Firearm{% endif %}{% endblock %}
 {% block page_title %}{% if is_saved %}Edit Firearm{% else %}Add Firearm{% endif %}{% endblock %}
 {% block topbar_actions %}
@@ -132,6 +132,9 @@
                 <label>Name</label>
                 <input type="text" name="acquired_from_name" placeholder="Full name of source"
                        value="{{ firearm.acquired_from_name or '' if is_edit else '' }}">
+                <label style="margin-top:8px;">Address</label>
+                <input type="text" name="acquired_from_address" maxlength="400" placeholder="Street, city, state, ZIP"
+                       value="{{ firearm.acquired_from_address or '' if is_edit else '' }}">
             </div>
             <div class="form-group">
                 <label>Acquisition Price ($)</label>
@@ -224,6 +227,9 @@
                     <label>Name</label>
                     <input type="text" name="disposed_to_name" placeholder="Full name"
                            value="{{ firearm.disposed_to_name or '' if is_edit else '' }}">
+                    <label style="margin-top:8px;">Address</label>
+                    <input type="text" name="disposed_to_address" maxlength="400" placeholder="Street, city, state, ZIP"
+                           value="{{ firearm.disposed_to_address or '' if is_edit else '' }}">
                 </div>
             </div>
             </fieldset>
@@ -913,19 +919,21 @@ makeSearchable('finish-search', 'finish-select', 'finish-other', FINISHES, docum
 makeSearchable('stock-search',  'stock-select',  'stock-other',  STOCKS,   document.getElementById('stock-search').value);
 
 function setAcqSource(type) {
-    // Map each panel to its value-carrying field name
+    // Map each panel to its value-carrying field names
     var fieldMap = {
-        'ffl':        'acquired_from_ffl_id',
-        'individual': 'acquired_from_individual_id',
-        'other':      'acquired_from_name'
+        'ffl':        ['acquired_from_ffl_id'],
+        'individual': ['acquired_from_individual_id'],
+        'other':      ['acquired_from_name', 'acquired_from_address']
     };
     ['ffl','individual','other'].forEach(function(t) {
         var div = document.getElementById('acq-' + t);
         var show = t === type;
         div.style.display = show ? 'flex' : 'none';
-        // Only disable the specific named field, not all inputs in the div
-        var field = div.querySelector('[name="' + fieldMap[t] + '"]');
-        if (field) field.disabled = !show;
+        // Only disable the specific named fields, not all inputs in the div
+        fieldMap[t].forEach(function(name) {
+            var field = div.querySelector('[name="' + name + '"]');
+            if (field) field.disabled = !show;
+        });
     });
 }
 
@@ -949,17 +957,19 @@ function toggleDisp(show) {
 
 function setDispSource(type) {
     var fieldMap = {
-        'ffl':        'disposed_to_ffl_id',
-        'individual': 'disposed_to_individual_id',
-        'other':      'disposed_to_name'
+        'ffl':        ['disposed_to_ffl_id'],
+        'individual': ['disposed_to_individual_id'],
+        'other':      ['disposed_to_name', 'disposed_to_address']
     };
     ['ffl','individual','other'].forEach(function(t) {
         var div = document.getElementById('disp-' + t);
         if (!div) return;
         var show = t === type;
         div.style.display = show ? 'flex' : 'none';
-        var field = div.querySelector('[name="' + fieldMap[t] + '"]');
-        if (field) field.disabled = !show;
+        fieldMap[t].forEach(function(name) {
+            var field = div.querySelector('[name="' + name + '"]');
+            if (field) field.disabled = !show;
+        });
     });
 }
 

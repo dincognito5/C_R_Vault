@@ -176,12 +176,12 @@ for l,d in [("Item Number","Sequential, matches your bound book. The form sugges
 ("Model / Serial Number","As marked."),
 ("Type","Pistol, Revolver, Rifle, Shotgun, SBR, SBS, Machine Gun, Suppressor, AOW, Other."),
 ("Caliber / Gauge","Searchable dropdown (300+ options) or custom entry."),
-("Date Acquired / Source","Date acquired and whether from an FFL, Individual, or Other.")]:
+("Date Acquired / Source","Date acquired and whether from an FFL, Individual, or Other. For Other, enter the name and address.")]:
     st.append(B(f"<b>{l}</b> \u2014 {d}"))
 st.append(P("<b>Physical Details & NFA / C&amp;R</b>",h3))
 st.append(P("Country, year, action, barrel length, finish, stock, condition and notes, current value, and storage location. Check <b>NFA Item</b> for transfer type, tax stamp, and trust name; check <b>Curio &amp; Relic</b> to flag it.",body))
 st.append(P("3.2 Editing & Disposition",h2))
-st.append(P("Click <b>Edit</b>, then tick <i>Disposition (item has left collection)</i> to record Date Disposed, Disposition Type, Disposed To, and Price. When adding a firearm that has already left your collection, fill in the same section on the Add form; Date Disposed is then required.",body))
+st.append(P("Click <b>Edit</b>, then tick <i>Disposition (item has left collection)</i> to record Date Disposed, Disposition Type, Disposed To, and Price. When adding a firearm that has already left your collection, fill in the same section on the Add form; Date Disposed is then required. For an FFL or Individual, the address comes from their own record, so keep it filled in there; for Other, enter the name and address.",body))
 st.append(NOTE("Under 27 CFR 478.125(e), C&amp;R licensees must record the disposition date, the transferee's name and address, and the transfer method. Complete all disposition fields before transferring."))
 st.append(P("3.3 Deleting a Firearm",h2))
 st.append(P("Admins can click <b>Delete</b> on the detail page; the button is hidden for write and read users. Deletion is permanent and is recorded in the audit log. It is meant for entries created by mistake or during testing — when a firearm leaves your possession, record a disposition instead so the A&amp;D record stays complete. FFLs and individuals can likewise only be deleted by an admin.",body))
@@ -222,6 +222,7 @@ st.append(PageBreak())
 st.append(P("6. Reports",h1)); st.append(HR())
 st.append(P("ATF A&amp;D Bound Book",h2))
 st.append(P("Landscape PDF meeting 27 CFR 478.125 fields, with your name, address, phone, C&amp;R license number, record count, and date. Options: include disposed firearms; filter All / C&amp;R only / NFA only.",body))
+st.append(P("The address columns use the address saved with the linked FFL or individual, or the one entered for Other. A blank column means no address is on file. Changing a dealer's or individual's address also changes it for earlier entries the next time you create the record.",body))
 st.append(NOTE("You are responsible for ensuring records are complete and accurate. Consult the ATF or an attorney for compliance guidance."))
 st.append(P("Insurance Valuation Report",h2))
 st.append(P("Portrait PDF listing active firearms with current values, primary photos, and a total \u2014 designed for your insurer.",body))
@@ -301,8 +302,8 @@ st.append(P("Required Bound Book Fields (27 CFR 478.125)",h2))
 st.append(mktable([["ATF Required Field","C&R Vault Field"],
 ["Manufacturer and/or Importer","manufacturer + importer"],["Model","model"],
 ["Serial Number","serial_number"],["Type","firearm_type"],["Caliber or Gauge","caliber_gauge"],
-["Date Acquired","date_acquired"],["Name & Address - Acquired From","acquired_from_* fields"],
-["Date Disposed","date_disposed"],["Name & Address - Disposed To","disposed_to_* fields"]],[3.1*inch,3.4*inch]))
+["Date Acquired","date_acquired"],["Name & Address - Acquired From","acquired_from_* fields, or the linked FFL / individual"],
+["Date Disposed","date_disposed"],["Name & Address - Disposed To","disposed_to_* fields, or the linked FFL / individual"]],[3.1*inch,3.4*inch]))
 st.append(P("Maintain the bound book for the life of the license and 20 years after (27 CFR 478.129). ATF inspectors may request access during compliance inspections.",body))
 st.append(PageBreak())
 
