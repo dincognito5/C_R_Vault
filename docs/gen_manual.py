@@ -181,7 +181,7 @@ for l,d in [("Item Number","Sequential, matches your bound book. The form sugges
 st.append(P("<b>Physical Details & NFA / C&amp;R</b>",h3))
 st.append(P("Country, year, action, barrel length, finish, stock, condition and notes, current value, and storage location. Check <b>NFA Item</b> for transfer type, tax stamp, and trust name; check <b>Curio &amp; Relic</b> to flag it.",body))
 st.append(P("3.2 Editing & Disposition",h2))
-st.append(P("Click <b>Edit</b>, then check <i>Disposed</i> to record Date Disposed, Disposition Type, Disposed To, and Price.",body))
+st.append(P("Click <b>Edit</b>, then tick <i>Disposition (item has left collection)</i> to record Date Disposed, Disposition Type, Disposed To, and Price. When adding a firearm that has already left your collection, fill in the same section on the Add form; Date Disposed is then required.",body))
 st.append(NOTE("Under 27 CFR 478.125(e), C&amp;R licensees must record the disposition date, the transferee's name and address, and the transfer method. Complete all disposition fields before transferring."))
 st.append(P("3.3 Deleting a Firearm",h2))
 st.append(P("Admins can click <b>Delete</b> on the detail page; the button is hidden for write and read users. Deletion is permanent and is recorded in the audit log. It is meant for entries created by mistake or during testing — when a firearm leaves your possession, record a disposition instead so the A&amp;D record stays complete. FFLs and individuals can likewise only be deleted by an admin.",body))

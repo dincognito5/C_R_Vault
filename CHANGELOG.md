@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.8.3] - 2026-12-30
+
+### Fixed
+- Add Firearm ignored the Disposition section, so a firearm entered as
+  already disposed was saved as still in the collection. Last Valued Date was
+  ignored too. Add and Edit now save through the same code. **Check firearms
+  that were added with a disposition in earlier versions**: if they still
+  show as active, edit them and enter the disposition again.
+- Add Firearm asks for Date Disposed when other disposition details are
+  filled in, instead of saving the firearm as active.
+- Editing a firearm erased its stored "acquired from" and "disposed to"
+  addresses, which the form doesn't show. They are now kept unless the person
+  or dealer changes.
+- A missing manufacturer, model, serial number or caliber is reported on the
+  form.
+
+---
+
 ## [1.8.2] - 2026-12-30
 
 ### Security

@@ -152,6 +152,9 @@
             </span>
         </div>
         <div id="disp-panel" style="display:{% if show_disposition %}block{% else %}none{% endif %};">
+            {# On a new firearm the fields are disabled while the box is unticked, so
+               hidden entries aren't saved. Editing always submits them. #}
+            <fieldset id="disp-fields"{% if not is_saved %} data-new="1"{% if not show_disposition %} disabled{% endif %}{% endif %} style="border:0;margin:0;padding:0;min-width:0;">
             <div class="form-grid">
                 <div class="form-group">
                     <label>Date Disposed</label>
@@ -223,6 +226,7 @@
                            value="{{ firearm.disposed_to_name or '' if is_edit else '' }}">
                 </div>
             </div>
+            </fieldset>
         </div>
     </div>
 
@@ -939,6 +943,8 @@ function setAcqSource(type) {
 
 function toggleDisp(show) {
     document.getElementById('disp-panel').style.display = show ? 'block' : 'none';
+    var fields = document.getElementById('disp-fields');
+    if (fields.hasAttribute('data-new')) fields.disabled = !show;
 }
 
 function setDispSource(type) {

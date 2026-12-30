@@ -225,3 +225,82 @@ def test_duplicate_ffl_number_is_a_form_error(client, db):
     r = client.post(f"/ffls/{fid}/edit", data={**other, "ffl_number": first["ffl_number"]})
     assert r.status_code == 400 and "already on file" in r.text
     assert db.get(FFL, fid).ffl_number == other["ffl_number"]
+
+
+# ── Add and Edit save the same fields ────────────────────────────────────────
+
+EVERY_FIELD = {
+    "importer": "Fake Imports", "acquisition_type": "Trade", "acquired_from_name": "Pat Example",
+    "acquisition_price": "100.5", "is_nfa": "1", "tax_stamp_date": "2025-05-05",
+    "tax_stamp_amount": "200", "trust_name": "Fake Trust", "is_curio_relic": "1",
+    "cr_eligibility_note": "Over 50 years", "country_of_manufacture": "Sweden",
+    "barrel_length": "29", "overall_length": "49", "finish": "Blued", "stock_grip": "Walnut",
+    "action": "Bolt", "capacity": "5", "year_of_manufacture": "1920", "condition": "Good",
+    "condition_notes": "Fine", "current_value": "300", "last_valued_date": "2026-02-02",
+    "location": "Safe", "listing_url": "https://example.com/1", "notes": "Hello",
+    "date_disposed": "2026-03-04", "disposition_type": "Sale", "disposition_price": "350",
+    "disposed_to_name": "Sam Sample",
+}
+
+
+def _values(firearm):
+    skip = {"id", "item_number", "created_at", "updated_at"}
+    return {c.name: getattr(firearm, c.name) for c in Firearm.__table__.columns
+            if c.name not in skip}
+
+
+def test_add_saves_the_disposition(client, db):
+    saved = db.get(Firearm, _add(client, **EVERY_FIELD))
+    assert saved.date_disposed == date(2026, 3, 4)
+    assert saved.disposition_type.value == "Sale"
+    assert saved.disposed_to_name == "Sam Sample" and saved.disposition_price == 350
+    assert saved.is_active is False
+
+
+def test_add_and_edit_store_identical_records(client, db):
+    added = db.get(Firearm, _add(client, **EVERY_FIELD))
+    edited_id = _add(client, item_number="0002")
+    r = client.post(f"/firearms/{edited_id}/edit", data=_firearm(item_number="0002", **EVERY_FIELD))
+    assert r.status_code == 302
+    assert _values(added) == _values(db.get(Firearm, edited_id))
+    assert added.last_valued_date == date(2026, 2, 2)
+
+
+@pytest.mark.parametrize("entry", [{"disposition_type": "Sale"}, {"disposed_to_name": "Sam Sample"},
+                                   {"disposition_type": "Sale", "date_disposed": "2026-02-30"}])
+def test_add_disposition_without_a_valid_date_is_refused(client, db, entry):
+    r = client.post("/firearms/new", data=_firearm(**entry))
+    assert r.status_code == 400
+    assert r.text.count('class="alert alert-error"') == 1 and "Date Disposed" in r.text
+    assert '<div id="disp-panel" style="display:block;">' in r.text
+    assert db.query(Firearm).count() == 0
+
+
+@pytest.mark.parametrize("field", ["manufacturer", "model", "serial_number", "caliber_gauge"])
+def test_required_fields(client, db, field):
+    r = client.post("/firearms/new", data=_firearm(**{field: " "}))
+    assert r.status_code == 400 and "is required" in r.text
+    assert db.query(Firearm).count() == 0
+
+
+def test_edit_keeps_addresses_the_form_does_not_show(client, db):
+    """Addresses have no input; they go only when the person they describe changes."""
+    fid = _add(client, **EVERY_FIELD)
+    f = db.get(Firearm, fid)
+    f.acquired_from_address, f.disposed_to_address = "1 Fake St", "2 Fake St"
+    db.commit()
+    data = _firearm(**{**EVERY_FIELD, "notes": "Changed"})
+    assert client.post(f"/firearms/{fid}/edit", data=data).status_code == 302
+    db.expire_all()
+    assert (f.acquired_from_address, f.disposed_to_address, f.notes) == ("1 Fake St", "2 Fake St", "Changed")
+    data["disposed_to_name"] = "Someone Else"
+    assert client.post(f"/firearms/{fid}/edit", data=data).status_code == 302
+    db.expire_all()
+    assert (f.acquired_from_address, f.disposed_to_address) == ("1 Fake St", None)
+
+
+def test_hidden_disposition_is_not_submitted_from_the_add_form(client, db):
+    page = client.get("/firearms/new").text
+    assert '<fieldset id="disp-fields" data-new="1" disabled' in page
+    page = client.get(f"/firearms/{_add(client)}/edit").text
+    assert '<fieldset id="disp-fields" style' in page

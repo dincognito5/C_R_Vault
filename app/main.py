@@ -248,7 +248,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="C&R Vault", version="1.8.2", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.8.3", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -780,108 +780,104 @@ def firearm_new(
     return _firearm_form(request, db, user)
 
 
+def _read_firearm_form(db: Session, form, exclude_id: Optional[int] = None) -> tuple:
+    """Read and check a submitted firearm form. Returns (values, errors).
+
+    Add and Edit both use this and _apply_firearm_values(), so a field can't
+    be saved by one and ignored by the other. exclude_id is the firearm being
+    edited, or None when adding.
+    """
+    def f(key):
+        return (form.get(key) or "").strip()
+
+    def number(key, kind):
+        try:
+            return kind(f(key)) if f(key) else None
+        except ValueError:
+            return None
+
+    def choice(enum_type, key, default):
+        return next((e for e in enum_type if e.value == f(key)), default)
+
+    errors = []
+    problem = _item_number_error(db, f("item_number"), exclude_id)
+    if problem:
+        errors.append(problem)
+    for key, label in (("manufacturer", "Manufacturer"), ("model", "Model"),
+                       ("serial_number", "Serial Number"), ("caliber_gauge", "Caliber / Gauge")):
+        if not f(key):
+            errors.append(f"{label} is required.")
+
+    values = {
+        "item_number": f("item_number"),
+        "manufacturer": f("manufacturer"),
+        "model": f("model"),
+        "serial_number": f("serial_number"),
+        "caliber_gauge": f("caliber_gauge"),
+        "firearm_type": choice(FirearmType, "firearm_type", FirearmType.OTHER),
+        "acquisition_type": choice(AcquisitionType, "acquisition_type", AcquisitionType.PURCHASE),
+        "disposition_type": choice(DispositionType, "disposition_type", None),
+        "date_acquired": _form_date(form, "date_acquired", "Date Acquired", errors, required=True),
+        "tax_stamp_date": _form_date(form, "tax_stamp_date", "Tax Stamp Date", errors),
+        "last_valued_date": _form_date(form, "last_valued_date", "Last Valued Date", errors),
+        "date_disposed": _form_date(form, "date_disposed", "Date Disposed", errors),
+        "is_nfa": bool(f("is_nfa")),
+        "is_curio_relic": bool(f("is_curio_relic")),
+        "listing_url": _clean_url(f("listing_url")),
+        "capacity": number("capacity", int),
+    }
+    for key in ("acquired_from_ffl_id", "acquired_from_individual_id",
+                "disposed_to_ffl_id", "disposed_to_individual_id"):
+        values[key] = number(key, int)
+    for key in ("acquisition_price", "tax_stamp_amount", "current_value", "disposition_price"):
+        values[key] = number(key, float)
+    for key in ("importer", "acquired_from_name", "nfa_transfer_type", "trust_name",
+                "cr_eligibility_note", "country_of_manufacture", "barrel_length",
+                "overall_length", "finish", "stock_grip", "action", "year_of_manufacture",
+                "condition", "condition_notes", "location", "notes", "disposed_to_name"):
+        values[key] = f(key) or None
+    # The form has no address inputs, so these are normally absent.
+    for key in ("acquired_from_address", "disposed_to_address"):
+        if key in form:
+            values[key] = f(key) or None
+    values["is_active"] = not values["date_disposed"]
+
+    # A new firearm with disposition details but no date would be saved as
+    # still in the collection.
+    if exclude_id is None and not f("date_disposed") and any(
+            values[k] is not None for k in ("disposition_type", "disposed_to_ffl_id",
+                                            "disposed_to_individual_id", "disposed_to_name",
+                                            "disposition_price")):
+        errors.append("Date Disposed is required to record a disposition.")
+    return values, errors
+
+
+def _apply_firearm_values(firearm: Firearm, values: dict) -> None:
+    """Copy the values from _read_firearm_form() onto a firearm.
+
+    A stored address that wasn't submitted is kept, unless the person or
+    dealer it belongs to has changed.
+    """
+    for prefix in ("acquired_from", "disposed_to"):
+        who = [f"{prefix}_{part}" for part in ("ffl_id", "individual_id", "name")]
+        if any(getattr(firearm, k) != values[k] for k in who):
+            setattr(firearm, f"{prefix}_address", None)
+    for key, value in values.items():
+        setattr(firearm, key, value)
+
+
 @app.post("/firearms/new")
 async def firearm_create(
     request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
-    item_number: str = Form(...),
-    manufacturer: str = Form(...),
-    importer: str = Form(""),
-    model: str = Form(...),
-    serial_number: str = Form(...),
-    firearm_type: str = Form(...),
-    caliber_gauge: str = Form(...),
-    date_acquired: str = Form(...),
-    acquisition_type: str = Form("Purchase"),
-    acquired_from_ffl_id: str = Form(""),
-    acquired_from_individual_id: str = Form(""),
-    acquired_from_name: str = Form(""),
-    acquired_from_address: str = Form(""),
-    acquisition_price: str = Form(""),
-    is_nfa: str = Form(""),
-    nfa_transfer_type: str = Form(""),
-    tax_stamp_date: str = Form(""),
-    tax_stamp_amount: str = Form(""),
-    trust_name: str = Form(""),
-    is_curio_relic: str = Form(""),
-    cr_eligibility_note: str = Form(""),
-    country_of_manufacture: str = Form(""),
-    barrel_length: str = Form(""),
-    overall_length: str = Form(""),
-    finish: str = Form(""),
-    stock_grip: str = Form(""),
-    action: str = Form(""),
-    capacity: str = Form(""),
-    year_of_manufacture: str = Form(""),
-    condition: str = Form(""),
-    condition_notes: str = Form(""),
-    current_value: str = Form(""),
-    location: str = Form(""),
-    listing_url: str = Form(""),
-    notes: str = Form(""),
 ):
-    """Handle Add Firearm form submission. Creates a new Firearm record."""
+    """Handle Add Firearm form submission. Creates a new Firearm record,
+    including its disposition if the item has already left the collection."""
     require_write(user)
-    def opt_int(v):
-        try: return int(v) if v else None
-        except: return None
-
-    def opt_float(v):
-        try: return float(v) if v else None
-        except: return None
-
-    item_number = item_number.strip()
-    errors = []
-    problem = _item_number_error(db, item_number)
-    if problem:
-        errors.append(problem)
-    dates = {"date_acquired": date_acquired, "tax_stamp_date": tax_stamp_date}
-    acquired_on = _form_date(dates, "date_acquired", "Date Acquired", errors, required=True)
-    tax_stamped_on = _form_date(dates, "tax_stamp_date", "Tax Stamp Date", errors)
-
-    # Find matching FirearmType enum
-    ft = next((e for e in FirearmType if e.value == firearm_type), FirearmType.OTHER)
-    at = next((e for e in AcquisitionType if e.value == acquisition_type), AcquisitionType.PURCHASE)
-
-    firearm = Firearm(
-        item_number=item_number,
-        manufacturer=manufacturer,
-        importer=importer or None,
-        model=model,
-        serial_number=serial_number,
-        firearm_type=ft,
-        caliber_gauge=caliber_gauge,
-        date_acquired=acquired_on,
-        acquisition_type=at,
-        acquired_from_ffl_id=opt_int(acquired_from_ffl_id),
-        acquired_from_individual_id=opt_int(acquired_from_individual_id),
-        acquired_from_name=acquired_from_name or None,
-        acquired_from_address=acquired_from_address or None,
-        acquisition_price=opt_float(acquisition_price),
-        is_nfa=bool(is_nfa),
-        nfa_transfer_type=nfa_transfer_type or None,
-        tax_stamp_date=tax_stamped_on,
-        tax_stamp_amount=opt_float(tax_stamp_amount),
-        trust_name=trust_name or None,
-        is_curio_relic=bool(is_curio_relic),
-        cr_eligibility_note=cr_eligibility_note or None,
-        country_of_manufacture=country_of_manufacture or None,
-        barrel_length=barrel_length or None,
-        overall_length=overall_length or None,
-        finish=finish or None,
-        stock_grip=stock_grip or None,
-        action=action or None,
-        capacity=opt_int(capacity),
-        year_of_manufacture=year_of_manufacture or None,
-        condition=condition or None,
-        condition_notes=condition_notes or None,
-        current_value=opt_float(current_value),
-        location=location or None,
-        listing_url=_clean_url(listing_url),
-        notes=notes or None,
-        is_active=True,
-    )
+    values, errors = _read_firearm_form(db, await request.form())
+    firearm = Firearm()
+    _apply_firearm_values(firearm, values)
     if errors:
         return _firearm_form(request, db, user, firearm, errors)
     db.add(firearm)
@@ -891,7 +887,7 @@ async def firearm_create(
         # Someone else saved the same number since the check above.
         db.rollback()
         return _firearm_form(request, db, user, firearm,
-                             [_item_number_error(db, item_number) or SAVE_REFUSED])
+                             [_item_number_error(db, values["item_number"]) or SAVE_REFUSED])
     db.refresh(firearm)
     write_audit(db, username=user.username, action="create", entity_type="firearm",
                 entity_id=firearm.id,
@@ -995,94 +991,25 @@ async def firearm_update(
     if not firearm:
         raise HTTPException(status_code=404)
 
-    form = await request.form()
-
-    def f(key, default=""): return form.get(key, default)
-    def opt_int(v):
-        try: return int(v) if v else None
-        except: return None
-    def opt_float(v):
-        try: return float(v) if v else None
-        except: return None
-
     # Check everything before touching the record, so a refused save can't
     # leave a half-changed bound book entry.
-    item_number = f("item_number", firearm.item_number).strip()
-    errors = []
-    problem = _item_number_error(db, item_number, exclude_id=firearm_id)
-    if problem:
-        errors.append(problem)
-    date_acquired = _form_date(form, "date_acquired", "Date Acquired", errors, required=True)
-    tax_stamp_date = _form_date(form, "tax_stamp_date", "Tax Stamp Date", errors)
-    last_valued_date = _form_date(form, "last_valued_date", "Last Valued Date", errors)
-    date_disposed = _form_date(form, "date_disposed", "Date Disposed", errors)
-
-    ft = next((e for e in FirearmType if e.value == f("firearm_type")), FirearmType.OTHER)
-    at = next((e for e in AcquisitionType if e.value == f("acquisition_type")), AcquisitionType.PURCHASE)
-    dt = next((e for e in DispositionType if e.value == f("disposition_type")), None) if f("disposition_type") else None
-
-    def apply(firearm):
-        """Copy the submitted values onto the record."""
-        firearm.item_number = item_number
-        firearm.manufacturer = f("manufacturer")
-        firearm.importer = f("importer") or None
-        firearm.model = f("model")
-        firearm.serial_number = f("serial_number")
-        firearm.firearm_type = ft
-        firearm.caliber_gauge = f("caliber_gauge")
-        firearm.date_acquired = date_acquired
-        firearm.acquisition_type = at
-        firearm.acquired_from_ffl_id = opt_int(f("acquired_from_ffl_id"))
-        firearm.acquired_from_individual_id = opt_int(f("acquired_from_individual_id"))
-        firearm.acquired_from_name = f("acquired_from_name") or None
-        firearm.acquired_from_address = f("acquired_from_address") or None
-        firearm.acquisition_price = opt_float(f("acquisition_price"))
-        firearm.is_nfa = bool(f("is_nfa"))
-        firearm.nfa_transfer_type = f("nfa_transfer_type") or None
-        firearm.tax_stamp_date = tax_stamp_date
-        firearm.tax_stamp_amount = opt_float(f("tax_stamp_amount"))
-        firearm.trust_name = f("trust_name") or None
-        firearm.is_curio_relic = bool(f("is_curio_relic"))
-        firearm.cr_eligibility_note = f("cr_eligibility_note") or None
-        firearm.country_of_manufacture = f("country_of_manufacture") or None
-        firearm.barrel_length = f("barrel_length") or None
-        firearm.overall_length = f("overall_length") or None
-        firearm.finish = f("finish") or None
-        firearm.stock_grip = f("stock_grip") or None
-        firearm.action = f("action") or None
-        firearm.capacity = opt_int(f("capacity"))
-        firearm.year_of_manufacture = f("year_of_manufacture") or None
-        firearm.condition = f("condition") or None
-        firearm.condition_notes = f("condition_notes") or None
-        firearm.current_value = opt_float(f("current_value"))
-        firearm.last_valued_date = last_valued_date
-        firearm.location = f("location") or None
-        firearm.listing_url = _clean_url(f("listing_url"))
-        firearm.notes = f("notes") or None
-        firearm.date_disposed = date_disposed
-        firearm.disposition_type = dt
-        firearm.disposed_to_ffl_id = opt_int(f("disposed_to_ffl_id"))
-        firearm.disposed_to_individual_id = opt_int(f("disposed_to_individual_id"))
-        firearm.disposed_to_name = f("disposed_to_name") or None
-        firearm.disposed_to_address = f("disposed_to_address") or None
-        firearm.disposition_price = opt_float(f("disposition_price"))
-        firearm.is_active = not bool(firearm.date_disposed)
+    values, errors = _read_firearm_form(db, await request.form(), exclude_id=firearm_id)
 
     def refuse(firearm, messages):
         """Show the form again with the entries kept and nothing saved."""
         db.expunge(firearm)
-        apply(firearm)
+        _apply_firearm_values(firearm, values)
         return _firearm_form(request, db, user, firearm, messages)
 
     if errors:
         return refuse(firearm, errors)
-    apply(firearm)
+    _apply_firearm_values(firearm, values)
     try:
         db.flush()
     except IntegrityError:
         # Someone else saved the same number since the check above.
         db.rollback()
-        message = _item_number_error(db, item_number, exclude_id=firearm_id) or SAVE_REFUSED
+        message = _item_number_error(db, values["item_number"], exclude_id=firearm_id) or SAVE_REFUSED
         firearm = db.query(Firearm).filter(Firearm.id == firearm_id).first()
         if not firearm:
             raise HTTPException(status_code=404)
