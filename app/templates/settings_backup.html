@@ -43,7 +43,7 @@
     <div class="alert alert-error">{{ auto_problem }}</div>
     {% endif %}
     <p class="text-muted" style="font-size:13px; line-height:1.8; margin-bottom:14px;">
-        Last successful backup:
+        Last successful run:
         <strong {% if auto_status.last_success %}data-time="{{ auto_status.last_success }}"{% endif %}>{{ auto_status.last_success or 'none yet' }}</strong><br>
         {% if auto.enabled %}
         Next backup: <strong data-time="{{ auto_next }}">{{ auto_next }}</strong>
@@ -104,6 +104,7 @@
         </div>
         <p class="text-muted" style="font-size:13px; line-height:1.6; margin-top:12px;">
             Every backup from the last 24 hours is kept, then the last one of each day.
+            If nothing has changed since the last backup, no new one is made.
             Changing where backups are saved starts a new, complete one there; existing backups stay where they are.
         </p>
         <details style="font-size:13px; line-height:1.7; margin-top:8px;">

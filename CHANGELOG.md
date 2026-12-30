@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.10.1] - 2026-12-30
+
+### Fixed
+- Backups saved to a drive or network share could be opened only by the app,
+  even by people with full access to the share. They now follow the
+  permissions of the folder they are in. Files written by 1.10.0 are
+  corrected by the next backup. Built-in storage stays private to the app.
+- A new backup file was made even if nothing had changed. Now none is made
+  until a record, a file or the audit log changes. Entries about backups
+  themselves don't count.
+
+### Migration
+- None.
+
 ## [1.10.0] - 2026-12-30
 
 ### Added

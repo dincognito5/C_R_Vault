@@ -13,7 +13,8 @@ Backups are incremental. Each one is a small ".snapshot" file (a zip with a
 complete database dump and a list of the uploaded files), and the uploaded
 files are kept once each in FILE_STORE, named by their SHA-256. A photo that
 hasn't changed is therefore not copied again. No backup depends on another
-one: any of them, plus the file store, is enough for a complete restore.
+one: any of them, plus the file store, is enough for a complete restore. If
+nothing has changed since the last backup, no new one is made.
 
 A backup only counts once it is complete: it is written under a temporary
 name, checked, and then renamed. Older backups are removed only after that.
@@ -328,12 +329,97 @@ def _check_space(folder: Path, needed: int) -> None:
             "Keep fewer backups or free up space.")
 
 
-def _make_private(path: Path, mode: int = 0o600) -> None:
-    """Limit a file to the app. Some drives and shares don't support this."""
+def fingerprint(dump: bytes) -> str:
+    """Hash a database dump, leaving out what differs without a real change.
+
+    That is pg_dump's random \\restrict token, and the audit entries about
+    backups themselves (otherwise each manual backup would be a reason for
+    the next one). They are saved with the next change to anything else.
+    """
+    digest = hashlib.sha256()
+    in_copy, entity_column = False, None
+    for line in dump.split(b"\n"):
+        if in_copy:
+            if line == b"\\.":
+                in_copy, entity_column = False, None
+            elif entity_column is not None:
+                fields = line.split(b"\t")
+                if len(fields) > entity_column and fields[entity_column] == b"backup":
+                    continue
+        elif line.startswith((b"\\restrict ", b"\\unrestrict ",
+                              b"SELECT pg_catalog.setval('public.audit_log_id_seq'")):
+            continue
+        elif line.startswith(b"COPY ") and line.endswith(b" FROM stdin;"):
+            in_copy = True
+            if line.startswith(b"COPY public.audit_log ("):
+                columns = line[line.index(b"(") + 1:line.index(b")")].split(b", ")
+                entity_column = columns.index(b"entity_type") if b"entity_type" in columns else None
+        digest.update(line + b"\n")
+    return digest.hexdigest()
+
+
+def _unchanged_since(folder: Path, dump: bytes, files: Optional[list]) -> Optional[str]:
+    """Name of the newest backup if it already holds exactly this data.
+
+    `files` is None for a database-only backup. Anything that can't be read
+    counts as changed, so a damaged backup is always followed by a new one.
+    """
+    backups = list_backups(folder)
+    if not backups:
+        return None
+    name = backups[0][0]
     try:
-        os.chmod(path, mode)
+        if files is None:
+            if not name.endswith(".sql"):
+                return None
+            saved = (folder / name).read_bytes()
+        else:
+            if not name.endswith(".snapshot"):
+                return None
+            contents = [{(e["path"], e["sha256"]) for e in entries}
+                        for entries in (files, read_file_list(folder / name))]
+            if contents[0] != contents[1]:
+                return None
+            with zipfile.ZipFile(folder / name) as zf:
+                [member] = [n for n in zf.namelist() if n.endswith(".sql")]
+                saved = zf.read(member)
+        _check_dump(saved)
+    except Exception:
+        return None
+    return name if fingerprint(saved) == fingerprint(dump) else None
+
+
+def _folder_mode(path: Path) -> int:
+    return path.stat().st_mode & 0o777
+
+
+def _set_access(folder: Path, path: Path, is_dir: bool = False) -> None:
+    """Decide who can open a file or subfolder of the backup folder.
+
+    Built-in storage is private to the app: backups hold personal data and
+    password hashes. In a location the admin chose, the permissions of that
+    folder apply, so whoever has access to the share can use the files.
+    Some drives and shares don't support permissions; that is fine.
+    """
+    try:
+        mode = _folder_mode(folder) if (folder / MARKER).exists() else 0
+        mode = mode | 0o700 if is_dir else mode & 0o666 | 0o600
+        if not path.exists() or _folder_mode(path) != mode:
+            os.chmod(path, mode)
     except OSError:
         pass
+
+
+def _update_access(folder: Path) -> None:
+    """Bring existing backup files in a chosen location in line (_set_access)."""
+    if not (folder / MARKER).exists():
+        return
+    store = folder / FILE_STORE
+    files = _stored_files(folder)
+    for path in {store, *(f.parent for f in files)}:
+        _set_access(folder, path, is_dir=True)
+    for path in [folder / MARKER, *files, *(folder / name for name, _ in list_backups(folder))]:
+        _set_access(folder, path)
 
 
 def _remove_damaged(folder: Path) -> int:
@@ -352,7 +438,7 @@ def _store_file(folder: Path, source: Path) -> tuple:
     incoming = store / "incoming.partial"
     digest = hashlib.sha256()
     with open(source, "rb") as src, open(incoming, "wb") as out:
-        _make_private(incoming)
+        _set_access(folder, incoming)
         while chunk := src.read(1024 * 1024):
             digest.update(chunk)
             out.write(chunk)
@@ -366,6 +452,7 @@ def _store_file(folder: Path, source: Path) -> tuple:
     if _hash_file(incoming) != name:
         raise RuntimeError("A file was damaged while it was being copied.")
     target.parent.mkdir(exist_ok=True)
+    _set_access(folder, target.parent, is_dir=True)
     os.replace(incoming, target)
     return name, True
 
@@ -374,7 +461,7 @@ def _store_uploads(folder: Path, upload_dir: Path, dump_size: int) -> tuple:
     """Copy new and changed uploads. Returns (file list, new files, new bytes)."""
     store = folder / FILE_STORE
     store.mkdir(exist_ok=True)
-    _make_private(store, 0o700)
+    _set_access(folder, store, is_dir=True)
 
     # A file with the same path, size and time as in the last backup is
     # unchanged, provided its stored copy is still there.
@@ -469,13 +556,14 @@ def run(find_folder: Callable[[], Path], upload_dir: Path, dump_database: Callab
         for leftover in folder.glob("crvault_auto_*.partial"):
             leftover.unlink(missing_ok=True)  # from a run cut short by a restart
 
+        _update_access(folder)
+
         dump = dump_database()
         _check_dump(dump)
         full = settings["contents"] == "full"
         stamp = started.strftime("%Y%m%d_%H%M%S")
         name = f"crvault_auto_{stamp}.{'snapshot' if full else 'sql'}"
-        partial = folder / (name + ".partial")
-        summary = ""
+        summary, files = "", None
         if full:
             verified = _time(status, "last_verified")
             if verified is None or not timedelta(0) <= started - verified < VERIFY_EVERY:
@@ -488,24 +576,29 @@ def run(find_folder: Callable[[], Path], upload_dir: Path, dump_database: Callab
         else:
             _check_space(folder, len(dump))
 
-        with open(partial, "wb") as out:
-            _make_private(partial)  # holds personal data and password hashes
+        same_as = _unchanged_since(folder, dump, files)
+        if same_as:
+            name = same_as
+        else:
+            partial = folder / (name + ".partial")
+            with open(partial, "wb") as out:
+                _set_access(folder, partial)
+                if full:
+                    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+                        zf.writestr(f"crvault_db_{stamp}.sql", dump)
+                        zf.writestr(FILE_LIST, json.dumps({"version": 1, "files": files}))
+                else:
+                    out.write(dump)
+                out.flush()
+                os.fsync(out.fileno())
             if full:
-                with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
-                    zf.writestr(f"crvault_db_{stamp}.sql", dump)
-                    zf.writestr(FILE_LIST, json.dumps({"version": 1, "files": files}))
-            else:
-                out.write(dump)
-            out.flush()
-            os.fsync(out.fileno())
-        if full:
-            with zipfile.ZipFile(partial) as zf:
-                bad = zf.testzip()
-            if bad:
-                raise RuntimeError(f"The backup file is damaged ({bad}).")
-        elif partial.stat().st_size != len(dump):
-            raise RuntimeError("The backup file is incomplete.")
-        os.replace(partial, folder / name)
+                with zipfile.ZipFile(partial) as zf:
+                    bad = zf.testzip()
+                if bad:
+                    raise RuntimeError(f"The backup file is damaged ({bad}).")
+            elif partial.stat().st_size != len(dump):
+                raise RuntimeError("The backup file is incomplete.")
+            os.replace(partial, folder / name)
     except Exception as e:
         try:
             if partial is not None:
@@ -516,7 +609,8 @@ def run(find_folder: Callable[[], Path], upload_dir: Path, dump_database: Callab
         return result
 
     result.update(ok=True, last_success=result["last_attempt"], file=name,
-                  message=f"Saved {name}.{summary}")
+                  message=(f"No changes since {name}, so no new backup was needed." if same_as
+                           else f"Saved {name}.{summary}"))
     if damaged:
         result["message"] += (f" {damaged} stored file(s) had been damaged on the disk and were "
                               "replaced if the original still exists. The disk may be failing.")

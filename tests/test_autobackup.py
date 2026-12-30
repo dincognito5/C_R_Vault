@@ -196,9 +196,10 @@ def test_hourly_backups_keep_a_day_in_full_and_then_one_a_day(tmp_path):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """Let each backup in a test have its own time."""
+    """Let each backup in a test have its own time, and records that changed since."""
     current = [datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc)]
     monkeypatch.setattr(ab, "now_local", lambda: current[0])
+    monkeypatch.setattr(main, "_pg_dump_bytes", lambda: f"-- {current[0]}\n".encode() + DUMP)
 
     def step(**delta):
         current[0] += timedelta(**delta)
@@ -275,6 +276,100 @@ def test_damaged_stored_file_is_found_and_replaced(dirs, clock, tmp_path):
     clock(days=8)
     assert "1 stored file(s) had been damaged" in backup(backups)["message"]
     assert ab.build_full_zip(backups, first, tmp_path / "z.zip") == []
+
+
+# ── Nothing new to save ───────────────────────────────────────────────────────
+
+def pg_dump(firearm="Sample Rifle", token="abc123", audit=(), last_id=1):
+    """A dump shaped like pg_dump's, with its random token and an audit log."""
+    rows = "".join(f"{i}\t2026-12-30 12:00:00\tadmin\t{a}\t{e}\t\\N\tx\t\\N\n"
+                   for i, (a, e) in enumerate(audit, 1))
+    return (f"--\n\\restrict {token}\n\n"
+            f"COPY public.firearms (id, model) FROM stdin;\n1\t{firearm}\n\\.\n\n"
+            'COPY public.audit_log (id, "timestamp", username, action, entity_type, entity_id, '
+            f"detail, ip_address) FROM stdin;\n{rows}\\.\n\n"
+            f"SELECT pg_catalog.setval('public.audit_log_id_seq', {last_id}, true);\n"
+            f"--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict {token}\n\n").encode()
+
+
+def test_only_real_changes_count():
+    base = ab.fingerprint(pg_dump())
+    assert ab.fingerprint(pg_dump(token="xyz789")) == base
+    assert ab.fingerprint(pg_dump(audit=[("backup", "backup")], last_id=2)) == base
+    assert ab.fingerprint(pg_dump(firearm="Sample Carbine")) != base
+    assert ab.fingerprint(pg_dump(audit=[("update", "firearm")], last_id=2)) != base
+    # Text in a record that merely looks like those lines still counts
+    assert ab.fingerprint(pg_dump(firearm="x\n\\restrict abc")) != ab.fingerprint(
+        pg_dump(firearm="x\n\\restrict abd"))
+
+
+@pytest.mark.parametrize("contents", ["full", "database"])
+def test_no_new_backup_when_nothing_changed(dirs, clock, monkeypatch, contents):
+    backups, uploads = dirs
+    ab.save_state(backups, settings=dict(ON, contents=contents))
+    monkeypatch.setattr(main, "_pg_dump_bytes", lambda: pg_dump(token=uuid.uuid4().hex))
+    first = backup(backups)["file"]
+    clock(days=1)
+    status = backup(backups)
+    assert [n for n, _ in ab.list_backups(backups)] == [first]
+    assert "No changes since" in status["message"] and status["file"] == first
+    assert not ab.is_due(ab.load_state(backups)[0], status, ab.now_local())
+    monkeypatch.setattr(main, "_pg_dump_bytes", lambda: pg_dump(firearm="Changed"))
+    clock(days=1)
+    backup(backups)
+    assert len(ab.list_backups(backups)) == 2
+
+
+@pytest.mark.parametrize("change", ["added", "deleted", "unreadable backup"])
+def test_file_changes_and_damage_still_make_a_backup(dirs, clock, monkeypatch, change):
+    backups, uploads = dirs
+    monkeypatch.setattr(main, "_pg_dump_bytes", pg_dump)
+    first = backup(backups)["file"]
+    if change == "added":
+        (uploads / "new.pdf").write_bytes(b"new")
+    elif change == "deleted":
+        (uploads / "photo.jpg").unlink()
+    else:
+        (backups / first).write_bytes(b"damaged")
+    clock(days=1)
+    assert backup(backups)["file"] != first
+
+
+# ── Who can open the files ────────────────────────────────────────────────────
+
+@pytest.fixture
+def modes(monkeypatch):
+    """Record chmod calls: Windows, where these tests may run, ignores them."""
+    seen = {}
+    monkeypatch.setattr(ab.os, "chmod", lambda p, mode: seen.__setitem__(ab.Path(p).name, oct(mode)))
+    return seen
+
+
+def test_built_in_storage_stays_private(dirs, modes):
+    name = backup(dirs[0])["file"]
+    assert modes[name + ".partial"] == modes["incoming.partial"] == "0o600"
+    assert modes[ab.FILE_STORE] == "0o700"
+
+
+@pytest.mark.parametrize("folder_mode,file_mode", [(0o777, "0o666"), (0o750, "0o640"), (0o700, "0o600")])
+def test_a_chosen_location_follows_the_folders_permissions(dirs, tmp_path, modes, monkeypatch,
+                                                           folder_mode, file_mode):
+    root = tmp_path / "locations"
+    (root / "nas").mkdir(parents=True)
+    ab.claim_location(root, "nas")
+    ab.save_state(dirs[0], settings=dict(ON, location="nas"))
+    monkeypatch.setattr(ab, "_folder_mode", lambda p: folder_mode)
+    name = backup(dirs[0])["file"]
+    assert modes[name + ".partial"] == modes["incoming.partial"] == file_mode
+    assert modes[ab.FILE_STORE] == oct(folder_mode)
+    # Files written by 1.10.0, which were private, are opened up too
+    [stored_file] = ab._stored_files(root / "nas")
+    modes.clear()
+    monkeypatch.setattr(ab, "_folder_mode", lambda p: folder_mode if ab.Path(p).name == "nas" else 0)
+    ab.save_state(dirs[0], status={})
+    main._auto_backup()
+    assert modes[stored_file.name] == modes[name] == modes[ab.MARKER] == file_mode
+    assert modes[stored_file.parent.name] == modes[ab.FILE_STORE] == oct(folder_mode)
 
 
 # ── Locations ─────────────────────────────────────────────────────────────────

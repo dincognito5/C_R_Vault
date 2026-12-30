@@ -395,7 +395,7 @@ for i_,t_ in enumerate(["Add <font name='Courier'>CRVAULT_BACKUP_LOCATIONS=/mnt/
 "Download one backup from the list to confirm that it works."],1):
     st.append(P(f"{i_}. {t_}",bullet))
 st.append(NOTE("If it shows as <i>not writable</i>, check the NAS user's rights. If it shows as <i>same disk as built-in storage</i>, the share isn't mounted: don't choose it, mount it and run <font name='Courier'>docker compose restart web</font>. For SMB on a NAS that can't do encryption, remove <font name='Courier'>seal</font>."))
-st.append(NOTE("Backups contain personal data and are not encrypted on the NAS. Limit who can open the folder, or use an encrypted shared folder."))
+st.append(NOTE("Backups contain personal data and are not encrypted on the NAS. They follow the shared folder's permissions, so everyone with access to it can open them: limit who that is, or use an encrypted shared folder. Don't rename or delete anything in <font name='Courier'>crvault_files</font>; the backups need it."))
 
 st.append(P(f"C&amp;R Vault Setup Guide \u2014 Version {VERSION} \u2014 {YEAR}  |  Copyright {YEAR} dincognito5  |  PolyForm Noncommercial License 1.0.0",footer_s))
 doc.build(st,onFirstPage=on_page,onLaterPages=on_page)

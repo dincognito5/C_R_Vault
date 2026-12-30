@@ -257,7 +257,7 @@ async def lifespan(_app: FastAPI):
     stop.set()
 
 
-app = FastAPI(title="C&R Vault", version="1.10.0", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.10.1", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
