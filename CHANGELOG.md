@@ -27,6 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Automatic backups are stored on the same server, so keep copying one to
   another device regularly.
 
+### Security
+- The backup folder, including the snapshots made before each restore, can
+  now be read only by the app and root.
+
 ### Migration
 - None. The first automatic backup starts about a minute after the update.
 

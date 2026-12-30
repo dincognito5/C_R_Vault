@@ -42,6 +42,10 @@ for dir in /app/uploads /app/backups; do
     fi
 done
 
+# Backups hold personal data and may be in a folder on the host
+# (CRVAULT_BACKUP_DIR), so only the app (and root) may look inside.
+chmod 700 /app/backups || echo "[crvault] WARNING: could not make /app/backups private"
+
 if [ -f "$SSL_SRC/localhost.crt" ] && [ -f "$SSL_SRC/localhost.key" ]; then
     SSL_DIR=/run/crvault-ssl
     install -d -m 700 -o "$APP_USER" -g "$APP_USER" "$SSL_DIR"

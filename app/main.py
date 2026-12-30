@@ -2125,6 +2125,7 @@ def _snapshot_database() -> Path:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     path = BACKUP_DIR / f"pre-restore_{datetime.now().strftime('%Y%m%d_%H%M%S')}.sql"
     path.write_bytes(_pg_dump_bytes())
+    path.chmod(0o600)  # holds personal data and password hashes
     for name, _ in _list_snapshots()[PRE_RESTORE_KEEP:]:
         (BACKUP_DIR / name).unlink(missing_ok=True)
     return path
