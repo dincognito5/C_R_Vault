@@ -151,7 +151,8 @@ def _render_detail(role, listing_url):
     )
     request = Anything(url=Anything(path="/firearms/5"))
     tmpl = main.templates.env.get_template("firearm_detail.html")
-    return tmpl.render(request=request, user=Anything(role=role, username="u"), firearm=firearm)
+    return tmpl.render(request=request, user=Anything(role=role, username="u"), firearm=firearm,
+                       source={}, dest={})
 
 
 def test_delete_confirm_text_cannot_break_out_of_script():

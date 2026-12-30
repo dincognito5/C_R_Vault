@@ -35,6 +35,7 @@ from datetime import date
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from app.models import Firearm, User
+from app.parties import details
 import io
 import os
 import base64
@@ -148,82 +149,37 @@ tr:nth-child(even) td { background: #f9f9f9; }
 """
 
 
-def _source_name(firearm: Firearm) -> str:
-    """Return the display name of the acquisition source for a firearm.
+# What to print for each side of a transfer comes from parties.details(): the
+# details as recorded for the transaction, not the party's current record.
 
-    Checks linked FFL and Individual records before falling back to free-text.
-    """
-    if firearm.acquired_from_ffl:
-        return f"{firearm.acquired_from_ffl.business_name} ({firearm.acquired_from_ffl.ffl_number})"
-    if firearm.acquired_from_individual:
-        ind = firearm.acquired_from_individual
-        return f"{ind.first_name} {ind.last_name}"
-    return firearm.acquired_from_name or ""
+def _source_name(firearm: Firearm) -> str:
+    """Return the name of whoever a firearm was acquired from."""
+    return details(firearm, "acquired_from")["name"] or ""
 
 
 def _dest_name(firearm: Firearm) -> str:
-    """Return the display name of the disposition destination for a firearm.
-
-    Checks linked FFL and Individual records before falling back to free-text.
-    """
-    if firearm.disposed_to_ffl:
-        return f"{firearm.disposed_to_ffl.business_name} ({firearm.disposed_to_ffl.ffl_number})"
-    if firearm.disposed_to_individual:
-        ind = firearm.disposed_to_individual
-        return f"{ind.first_name} {ind.last_name}"
-    return firearm.disposed_to_name or ""
-
-
-def _party_address(stored, party) -> str:
-    """Return the address to show for one side of a transfer.
-
-    An address stored on the firearm itself wins. Otherwise it is the address
-    on file for the linked dealer or individual.
-    """
-    if stored or party is None:
-        return stored or ""
-    state_zip = " ".join(filter(None, [party.state, party.zip_code]))
-    return ", ".join(filter(None, [party.address_line1, party.address_line2,
-                                   party.city, state_zip]))
+    """Return the name of whoever a firearm was disposed to."""
+    return details(firearm, "disposed_to")["name"] or ""
 
 
 def source_address(firearm: Firearm) -> str:
     """Return the address of whoever a firearm was acquired from."""
-    return _party_address(firearm.acquired_from_address,
-                          firearm.acquired_from_ffl or firearm.acquired_from_individual)
+    return details(firearm, "acquired_from")["address"] or ""
 
 
 def dest_address(firearm: Firearm) -> str:
     """Return the address of whoever a firearm was disposed to."""
-    return _party_address(firearm.disposed_to_address,
-                          firearm.disposed_to_ffl or firearm.disposed_to_individual)
+    return details(firearm, "disposed_to")["address"] or ""
 
 
 def dest_birth_date(firearm: Firearm):
-    """Return the date of birth of a recipient without a license, if known.
-
-    The rule asks for it only for non-licensees, so dealers give None.
-    """
-    if firearm.disposed_to_ffl:
-        return None
-    ind = firearm.disposed_to_individual
-    return firearm.disposed_to_birth_date or (ind.date_of_birth if ind else None)
+    """Return the date of birth of a recipient without a license, if known."""
+    return details(firearm, "disposed_to")["birth_date"]
 
 
 def dest_identification(firearm: Firearm) -> str:
-    """Return how a recipient without a license was identified.
-
-    An ID noted on the firearm wins. Otherwise it is the driver's license on
-    the linked individual's record. Dealers give an empty string.
-    """
-    if firearm.disposed_to_ffl:
-        return ""
-    if firearm.disposed_to_identification:
-        return firearm.disposed_to_identification
-    ind = firearm.disposed_to_individual
-    if ind and ind.dl_number:
-        return " ".join(filter(None, ["Driver's license", ind.dl_state, ind.dl_number]))
-    return ""
+    """Return how a recipient without a license was identified, if known."""
+    return details(firearm, "disposed_to")["identification"] or ""
 
 
 def generate_ad_record(
@@ -679,20 +635,8 @@ def generate_firearm_summary(firearm: "Firearm", user: "User") -> bytes:
     badge_html = "".join(badges)
 
     # ── Acquisition source ─────────────────────────────────────────────────────
-    acq_from = firearm.acquired_from_name or "—"
-    if getattr(firearm, "acquired_from_ffl", None):
-        ffl = firearm.acquired_from_ffl
-        acq_from = f"{ffl.business_name or ffl.license_name} (FFL {ffl.ffl_number})"
-    elif getattr(firearm, "acquired_from_individual", None):
-        ind = firearm.acquired_from_individual
-        acq_from = f"{ind.first_name} {ind.last_name}"
-
-    disp_to = firearm.disposed_to_name or None
-    if getattr(firearm, "disposed_to_ffl", None):
-        disp_to = firearm.disposed_to_ffl.business_name or firearm.disposed_to_ffl.license_name
-    elif getattr(firearm, "disposed_to_individual", None):
-        ind = firearm.disposed_to_individual
-        disp_to = f"{ind.first_name} {ind.last_name}"
+    acq_from = _source_name(firearm) or "—"
+    disp_to = _dest_name(firearm) or None
 
     # ── Disposition section ────────────────────────────────────────────────────
     disp_section = ""

@@ -126,7 +126,7 @@ toc=[("1","Overview & Quick Start",False),("2","Dashboard",False),("3","Managing
 ("3.4","Photos & Attachments",True),("3.5","Firearm PDF Summary",True),
 ("3.6","List Views: Status Filter, Columns & Mobile Cards",True),
 ("4","FFL Dealers",False),("4.1","FFL Directory Lookup & Import",True),("4.2","License Renewal History",True),
-("5","Individuals",False),("6","Reports",False),("6.1","Shareable Collection List",True),
+("5","Individuals",False),("5.1","When Their Details Change",True),("6","Reports",False),("6.1","Shareable Collection List",True),
 ("7","Settings & User Management",False),("7.1","Your Profile",True),("7.2","Your License Expiration & History",True),
 ("7.3","Managing Users & Roles",True),("7.4","Audit Log",True),("8","Backup & Restore",False),("8.1","Applying SQL Patches",True),
 ("9","Security & Privacy",False),("10","Using C&R Vault on a Phone",False),
@@ -181,7 +181,7 @@ for l,d in [("Item Number","Sequential, matches your bound book. The form sugges
 st.append(P("<b>Physical Details & NFA / C&amp;R</b>",h3))
 st.append(P("Country, year, action, barrel length, finish, stock, condition and notes, current value, and storage location. Check <b>NFA Item</b> for transfer type, tax stamp, and trust name; check <b>Curio &amp; Relic</b> to flag it.",body))
 st.append(P("3.2 Editing & Disposition",h2))
-st.append(P("Click <b>Edit</b>, then tick <i>Disposition (item has left collection)</i> to record Date Disposed, Disposition Type, Disposed To, and Price. When adding a firearm that has already left your collection, fill in the same section on the Add form; Date Disposed is then required. For an FFL or Individual, the address comes from their own record, so keep it filled in there; for Other, enter the name and address. For anyone without a license, also record a date of birth and an ID: an Individual's come from their own record (you can enter a different ID on the firearm), and for Other you enter both on the form.",body))
+st.append(P("Click <b>Edit</b>, then tick <i>Disposition (item has left collection)</i> to record Date Disposed, Disposition Type, Disposed To, and Price. When adding a firearm that has already left your collection, fill in the same section on the Add form; Date Disposed is then required. For an FFL or Individual, their name, address and ID are copied from their own record when you save, so check that it is up to date first; for Other, enter the name and address. For anyone without a license, also record a date of birth and an ID: an Individual's are copied from their own record (you can enter a different ID on the firearm), and for Other you enter both on the form.",body))
 st.append(NOTE("Under 27 CFR 478.125(f), licensed collectors must record each disposition within seven days: the date, and either the licensee's name and license number or, for a person without a license, their name, address, date of birth, and how they were identified (such as a driver's license number)."))
 st.append(P("3.3 Deleting a Firearm",h2))
 st.append(P("Admins can click <b>Delete</b> on the detail page; the button is hidden for write and read users. Deletion is permanent and is recorded in the audit log. It is meant for entries created by mistake or during testing — when a firearm leaves your possession, record a disposition instead so the A&amp;D record stays complete. FFLs and individuals can likewise only be deleted by an admin.",body))
@@ -216,13 +216,20 @@ st.append(P("When you edit an FFL and its license number or expiration date chan
 st.append(NOTE("The ATF license number encodes the expiration month and year, so a genuine renewal usually changes the number. Just edit the FFL record with the new number/expiration and the old values are saved automatically."))
 st.append(P("5. Individuals",h1)); st.append(HR())
 st.append(P("Track private parties in transfers (the ATF requires transferor/transferee name and address). Fields: name, DOB, contact, address, and driver's license details as on Form 4473.",body))
+st.append(P("5.1 When Their Details Change",h2))
+st.append(P("Each transaction keeps its own copy of the FFL's or individual's name, address, license number, date of birth and ID, and the A&amp;D record prints that copy (v1.13.0+).",body))
+st.append(B("<b>They moved, renewed or changed their name</b> \u2014 edit their record as usual. Past transactions stay as recorded; new ones use the new details."))
+st.append(B("<b>You are correcting a mistake</b> \u2014 also tick <i>I'm correcting a mistake</i> on their edit form. Past transactions with exactly the mistaken value are corrected too; others are left alone."))
+st.append(B("<b>Something was missing</b> \u2014 a detail you add later, such as a date of birth, is filled in where past transactions lack it."))
+st.append(B("<b>One transaction is wrong</b> \u2014 open the firearm and click <i>Correct the recorded details</i>."))
+st.append(NOTE("Transactions from before v1.13.0 get a copy of the details on file at the first start after the update, and the firearm's page says so. If someone had moved, renewed or changed their name before that, correct those transactions by hand. A dealer's earlier license numbers are in their License Renewal History."))
 st.append(PageBreak())
 
 # 6
 st.append(P("6. Reports",h1)); st.append(HR())
 st.append(P("ATF A&amp;D Bound Book",h2))
 st.append(P("Landscape PDF meeting 27 CFR 478.125 fields, with your name, address, phone, C&amp;R license number, record count, and date. Options: include disposed firearms; filter All / C&amp;R only / NFA only.",body))
-st.append(P("The address columns use the address saved with the linked FFL or individual, or the one entered for Other. The date of birth and ID columns are for recipients without a license and work the same way; they stay blank for dealers. A blank address, date of birth or ID for anyone else means it is not on file. Changing a dealer's or individual's details also changes them for earlier entries the next time you create the record. The PDF can contain dates of birth and driver's license numbers, so store and share it with care.",body))
+st.append(P("The name, address, date of birth and ID columns show the FFL or individual as recorded for that transaction (v1.13.0+), or what was entered for Other. Date of birth and ID are for recipients without a license; they stay blank for dealers. A blank address, date of birth or ID for anyone else means it is not on file. Changing a dealer's or individual's details later doesn't change earlier entries (section 5.1). The PDF can contain dates of birth and driver's license numbers, so store and share it with care.",body))
 st.append(NOTE("You are responsible for ensuring records are complete and accurate. Consult the ATF or an attorney for compliance guidance."))
 st.append(P("Insurance Valuation Report",h2))
 st.append(P("Portrait PDF listing active firearms with current values, primary photos, and a total \u2014 designed for your insurer.",body))

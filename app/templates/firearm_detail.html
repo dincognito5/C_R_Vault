@@ -18,6 +18,7 @@
 {% endblock %}
 
 {% block content %}
+{% if error %}<div class="alert alert-error">{{ error }}</div>{% endif %}
 
 {# Tags row #}
 <div style="display: flex; gap: 8px; margin-bottom: 20px; align-items: center;">
@@ -72,25 +73,18 @@
         <div class="detail-item">
             <label>Acquired From</label>
             <div class="value">
-                {% if firearm.acquired_from_ffl %}
-                    <a href="/ffls/{{ firearm.acquired_from_ffl.id }}" class="text-accent">{{ firearm.acquired_from_ffl.business_name }}</a>
-                    <br><span class="text-muted" style="font-size: 11px;">FFL: {{ firearm.acquired_from_ffl.ffl_number }}</span>
-                {% elif firearm.acquired_from_individual %}
-                    <a href="/individuals/{{ firearm.acquired_from_individual.id }}" class="text-accent">
-                        {{ firearm.acquired_from_individual.first_name }} {{ firearm.acquired_from_individual.last_name }}
-                    </a>
-                {% else %}
-                    {{ firearm.acquired_from_name or '—' }}
-                {% endif %}
+                {% if source.url %}<a href="{{ source.url }}" class="text-accent">{{ source.name }}</a>
+                {% else %}{{ source.name or '—' }}{% endif %}
             </div>
         </div>
-        {% if source_address %}
+        {% if source.address %}
         <div class="detail-item">
             <label>Acquired From Address</label>
-            <div class="value">{{ source_address }}</div>
+            <div class="value">{{ source.address }}</div>
         </div>
         {% endif %}
     </div>
+    {% with party = source %}{% include '_saved_details.html' %}{% endwith %}
 
     {% if firearm.date_disposed %}
     <hr class="divider">
@@ -107,31 +101,24 @@
         <div class="detail-item">
             <label>Disposed To</label>
             <div class="value">
-                {% if firearm.disposed_to_ffl %}
-                    <a href="/ffls/{{ firearm.disposed_to_ffl.id }}" class="text-accent">{{ firearm.disposed_to_ffl.business_name }}</a>
-                {% elif firearm.disposed_to_individual %}
-                    <a href="/individuals/{{ firearm.disposed_to_individual.id }}" class="text-accent">
-                        {{ firearm.disposed_to_individual.first_name }} {{ firearm.disposed_to_individual.last_name }}
-                    </a>
-                {% else %}
-                    {{ firearm.disposed_to_name or '—' }}
-                {% endif %}
+                {% if dest.url %}<a href="{{ dest.url }}" class="text-accent">{{ dest.name }}</a>
+                {% else %}{{ dest.name or '—' }}{% endif %}
             </div>
         </div>
-        {% if dest_address %}
+        {% if dest.address %}
         <div class="detail-item">
             <label>Disposed To Address</label>
-            <div class="value">{{ dest_address }}</div>
+            <div class="value">{{ dest.address }}</div>
         </div>
         {% endif %}
-        {% if not firearm.disposed_to_ffl %}
+        {% if not dest.is_ffl %}
         <div class="detail-item">
             <label>Recipient Date of Birth</label>
-            <div class="value">{{ dest_birth_date.strftime('%m/%d/%Y') if dest_birth_date else 'Not recorded' }}</div>
+            <div class="value">{{ dest.birth_date.strftime('%m/%d/%Y') if dest.birth_date else 'Not recorded' }}</div>
         </div>
         <div class="detail-item">
             <label>Recipient Identification</label>
-            <div class="value">{{ dest_identification or 'Not recorded' }}</div>
+            <div class="value">{{ dest.identification or 'Not recorded' }}</div>
         </div>
         {% endif %}
         {% if firearm.disposition_price %}
@@ -141,6 +128,7 @@
         </div>
         {% endif %}
     </div>
+    {% with party = dest %}{% include '_saved_details.html' %}{% endwith %}
     {% endif %}
 </div>
 

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.13.0] - 2026-12-30
+
+### Added
+- **The A&D record keeps each dealer's and person's details as they were.**
+  Their name, address, license number, date of birth and ID are now copied
+  when a transaction is recorded, and the A&D record, the firearm's page and
+  its PDF summary show that copy. Before, editing a dealer or person also
+  changed every past entry with them.
+- When editing a dealer or person: "I'm correcting a mistake" also corrects
+  past transactions that hold the mistaken value. Details that were missing
+  are filled in without it.
+- "Correct the recorded details" on a firearm's page changes one transaction.
+  All of these changes are recorded in the audit log.
+
+### Migration
+- None by hand. New columns are added at startup, and existing transactions
+  get a copy of the details on file at that moment. **Check the entries of
+  anyone who moved, renewed or changed their name since the transaction**,
+  and correct them on the firearm's page.
+
 ## [1.12.0] - 2026-12-30
 
 ### Added

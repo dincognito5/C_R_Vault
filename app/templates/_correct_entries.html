@@ -1,0 +1,15 @@
+{# On the dealer and individual forms: what an edit does to past transactions #}
+{% if transaction_count %}
+<div class="form-section" style="font-size:13px; line-height:1.6;">
+    <div class="text-muted">
+        {{ transaction_count }} transaction{{ '' if transaction_count == 1 else 's' }} recorded with them
+        keep{{ 's' if transaction_count == 1 else '' }} the name, address and ID from that time.
+        Details that were missing are filled in.
+    </div>
+    <label style="display:flex; align-items:center; gap:8px; margin-top:8px; font-size:13px; text-transform:none; letter-spacing:0; color:var(--text); cursor:pointer;">
+        <input type="checkbox" name="correct_entries" value="1" {% if correct_entries %}checked{% endif %}
+               style="width:16px;height:16px;accent-color:var(--accent);flex-shrink:0;">
+        I'm correcting a mistake: also correct it in those transactions
+    </label>
+</div>
+{% endif %}

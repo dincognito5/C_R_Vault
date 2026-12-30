@@ -217,6 +217,22 @@ class Firearm(Base):
     disposed_to_identification = Column(String(200))   # e.g. "Passport 123"
     disposition_price          = Column(Float, nullable=True)
 
+    # Details of a linked dealer or individual as recorded for this
+    # transaction, so later changes to their record don't alter the bound
+    # book. Managed by app/parties.py; empty for an "Other" source/recipient.
+    # *_how: "entry" (with the transaction), "startup" (copied later, for an
+    # entry from before 1.13.0) or "edited" (corrected by hand).
+    acquired_from_saved_name    = Column(String(300))
+    acquired_from_saved_address = Column(String(700))
+    acquired_from_saved_on      = Column(Date)
+    acquired_from_saved_how     = Column(String(20))
+    disposed_to_saved_name           = Column(String(300))
+    disposed_to_saved_address        = Column(String(700))
+    disposed_to_saved_birth_date     = Column(Date)
+    disposed_to_saved_identification = Column(String(200))
+    disposed_to_saved_on             = Column(Date)
+    disposed_to_saved_how            = Column(String(20))
+
     # ── NFA-Specific Fields ───────────────────────────────────────────────────
 
     is_nfa            = Column(Boolean, default=False)

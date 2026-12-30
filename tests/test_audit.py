@@ -89,6 +89,7 @@ def test_firearm_edit_records_old_and_new_values(client, db, new_entries):
         "acquisition price: 100.00 -> 1234567.50",
         f'acquired from FFL: "Fake Dealer (record {dealer})" -> (empty)',
         f'acquired from individual: (empty) -> "Pat Example (record {person})"',
+        'acquired from, recorded name: "Fake Dealer (9-99-999-99-9Z-00001)" -> "Pat Example"',
         "NFA: no -> yes",
         'notes: "old note" -> "line one / line two"',
     ])

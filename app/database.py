@@ -126,13 +126,23 @@ def init_db():
       1. create_all() creates any tables that do not exist yet.
       2. add_missing_columns() adds any columns that newer code expects on
          tables that already exist.
+      3. save_missing_details() copies the details of linked dealers and
+         individuals onto entries that have no copy yet (before 1.13.0).
 
-    Safe to call on every startup. Existing data is never modified or
-    removed. If the automatic column check fails, the error is logged and
-    startup continues so the underlying problem is reported clearly.
+    Also called after a restore. Safe to repeat: existing values are never
+    changed or removed. If step 2 or 3 fails, the error is logged and startup
+    continues so the underlying problem is reported clearly.
     """
     Base.metadata.create_all(bind=engine)
     try:
         add_missing_columns()
     except Exception as exc:  # never let the schema check itself mask errors
         print(f"[crvault] schema: automatic column update failed: {exc}", flush=True)
+    from app.parties import save_missing_details
+    try:
+        with SessionLocal() as db:
+            count = save_missing_details(db)
+        if count:
+            print(f"[crvault] saved dealer/individual details with {count} existing entries", flush=True)
+    except Exception as exc:
+        print(f"[crvault] saving dealer/individual details failed: {exc}", flush=True)

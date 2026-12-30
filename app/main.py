@@ -57,7 +57,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, desc, asc, cast, Boolean, Integer, case
 
-from app import autobackup
+from app import autobackup, parties
 from app.database import get_db, init_db
 from app.models import Firearm, FFL, Individual, Attachment, User, FirearmType, AcquisitionType, DispositionType, FFLDirectory, FFLLicenseHistory, UserLicenseHistory, AuditLog
 from app.auth import (
@@ -68,7 +68,6 @@ from app.auth import (
 )
 from app.reports import (
     generate_ad_record, generate_insurance_report, generate_firearm_summary,
-    source_address, dest_address, dest_birth_date, dest_identification,
 )
 
 from dotenv import load_dotenv
@@ -257,7 +256,7 @@ async def lifespan(_app: FastAPI):
     stop.set()
 
 
-app = FastAPI(title="C&R Vault", version="1.12.0", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.13.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -439,7 +438,8 @@ def write_audit(db: Session, *, username: str, action: str, entity_type: str,
 
 # Columns that say nothing about an edit: set by the app, or following from
 # another column (is_active is simply "no disposal date").
-AUDIT_SKIP = {"id", "created_at", "updated_at", "is_active"}
+AUDIT_SKIP = {"id", "created_at", "updated_at", "is_active", "acquired_from_saved_on",
+              "acquired_from_saved_how", "disposed_to_saved_on", "disposed_to_saved_how"}
 
 # The profile columns to record. An allow-list, so that the password hash can
 # never end up in the log.
@@ -453,6 +453,8 @@ AUDIT_LABELS = {
     "disposed_to_individual_id": "disposed to individual", "is_nfa": "NFA",
     "nfa_transfer_type": "NFA transfer type", "is_curio_relic": "C&R", "listing_url": "listing URL",
     "cr_eligibility_note": "C&R eligibility note", "stock_grip": "stock/grip", "caliber_gauge": "caliber/gauge",
+    **{f"{side}_saved_{part}": f"{side.replace('_', ' ')}, recorded {part.replace('_', ' ')}"
+       for side, parts in parties.PARTS.items() for part in parts},
     "dl_number": "DL number", "dl_state": "DL state", "dl_expiration": "DL expiration",
 }
 AUDIT_VALUE_MAX = 5000  # longer values are shortened, with their length noted
@@ -974,6 +976,8 @@ def _apply_firearm_values(firearm: Firearm, values: dict) -> None:
         if any(getattr(firearm, k) != values[k] for k in who):
             for detail in details:
                 setattr(firearm, f"{prefix}_{detail}", None)
+        if any(getattr(firearm, k) != values[k] for k in who[:2]):
+            parties.clear_details(firearm, prefix)
     for key, value in values.items():
         setattr(firearm, key, value)
 
@@ -992,6 +996,7 @@ async def firearm_create(
     _apply_firearm_values(firearm, values)
     if errors:
         return _firearm_form(request, db, user, firearm, errors)
+    parties.save_details(db, firearm)
     db.add(firearm)
     try:
         db.commit()
@@ -1014,7 +1019,8 @@ def firearm_detail(
     request: Request,
     firearm_id: int,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user)
+    user: User = Depends(get_current_user),
+    error: str = "",
 ):
     """Render the firearm detail page with all fields and attachments."""
     firearm = db.query(Firearm).options(
@@ -1030,11 +1036,72 @@ def firearm_detail(
         "request": request,
         "user": user,
         "firearm": firearm,
-        "source_address": source_address(firearm),
-        "dest_address": dest_address(firearm),
-        "dest_birth_date": dest_birth_date(firearm),
-        "dest_identification": dest_identification(firearm),
+        "error": error,
+        "source": _party_view(firearm, "acquired_from"),
+        "dest": _party_view(firearm, "disposed_to"),
     })
+
+
+def _party_view(firearm: Firearm, side: str) -> dict:
+    """What the firearm page shows about one side of a transfer."""
+    view = {"side": side, **parties.details(firearm, side)}
+    party = parties.linked_party(firearm, side)
+    if party is not None:
+        now = parties.current_details(party)
+        view.update(
+            url=f"/{'ffls' if isinstance(party, FFL) else 'individuals'}/{party.id}",
+            is_ffl=isinstance(party, FFL),
+            saved_on=getattr(firearm, f"{side}_saved_on"),
+            how=getattr(firearm, f"{side}_saved_how"),
+            # Only what differs, to point out a move, a renewal or a mistake
+            now={p: now[p] for p in parties.PARTS[side] if now[p] != view[p]},
+        )
+    return view
+
+
+@app.post("/firearms/{firearm_id}/saved-details")
+async def firearm_saved_details(
+    request: Request,
+    firearm_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Correct the dealer's or individual's details recorded for one transaction,
+    or (action=current) take over the ones on their own record."""
+    require_write(user)
+    form = await request.form()
+    side = form.get("side", "")
+    firearm = db.query(Firearm).filter(Firearm.id == firearm_id).first()
+    party = parties.linked_party(firearm, side) if firearm and side in parties.PARTS else None
+    if party is None:
+        raise HTTPException(status_code=404)
+
+    if form.get("action") == "current":
+        values, how = parties.current_details(party), "entry"
+    else:
+        errors, how = [], "edited"
+        values = {p: (form.get(p) or "").strip() or None for p in ("name", "address", "identification")}
+        values["birth_date"] = _form_date(form, "birth_date", "Date of Birth", errors)
+        if not values["name"]:
+            errors.append("Name is required.")
+        for part in ("name", "address", "identification"):
+            if part in parties.PARTS[side]:
+                limit = getattr(Firearm, f"{side}_saved_{part}").type.length
+                if len(values[part] or "") > limit:
+                    errors.append(f"{part.capitalize()} can be at most {limit} characters.")
+        if errors:
+            return RedirectResponse(status_code=302, url=f"/firearms/{firearm_id}?error="
+                                                         + quote(" ".join(errors) + " Nothing was changed."))
+    before = _audit_values(db, firearm)
+    parties.set_details(firearm, side, values, how)
+    for part in parties.PARTS[side]:
+        # Values entered on the firearm itself would hide the ones saved here.
+        if part != "name":
+            setattr(firearm, f"{side}_{part}", None)
+    write_audit_changes(db, user=user, request=request, entity_type="firearm", record=firearm,
+                        before=before, summary=f"Corrected the recorded details of {_audit_name(firearm)}")
+    db.commit()
+    return RedirectResponse(url=f"/firearms/{firearm_id}", status_code=302)
 
 
 
@@ -1121,6 +1188,7 @@ async def firearm_update(
         return refuse(firearm, errors)
     before = _audit_values(db, firearm)
     _apply_firearm_values(firearm, values)
+    parties.save_details(db, firearm)
     try:
         db.flush()
     except IntegrityError:
@@ -1565,7 +1633,8 @@ def ffl_edit(
     if not ffl:
         raise HTTPException(status_code=404)
     return templates.TemplateResponse(request, "ffl_form.html", {
-        "request": request, "user": user, "ffl": ffl
+        "request": request, "user": user, "ffl": ffl,
+        "transaction_count": len(parties.transactions(db, ffl)),
     })
 
 
@@ -1614,15 +1683,17 @@ async def ffl_update(
 
     def refuse(ffl, errors):
         """Show the form again with the entries kept and nothing saved."""
+        count = len(parties.transactions(db, ffl))
         db.expunge(ffl)
         apply(ffl)
         return templates.TemplateResponse(request, "ffl_form.html", {
-            "request": request, "user": user, "ffl": ffl, "errors": errors
+            "request": request, "user": user, "ffl": ffl, "errors": errors,
+            "transaction_count": count, "correct_entries": form.get("correct_entries"),
         }, status_code=400)
 
     if errors:
         return refuse(ffl, errors)
-    before = _audit_values(db, ffl)
+    before, details_before = _audit_values(db, ffl), parties.current_details(ffl)
     apply(ffl)
     try:
         db.flush()
@@ -1647,8 +1718,10 @@ async def ffl_update(
     else:
         summary = f"Edited FFL {ffl.business_name}"
 
+    carried = parties.update_transactions(db, ffl, details_before,
+                                          correct=bool(form.get("correct_entries")))
     write_audit_changes(db, user=user, request=request, entity_type="ffl", record=ffl,
-                        before=before, summary=summary)
+                        before=before, summary=summary, extra=tuple(carried))
     db.commit()
     return RedirectResponse(url=f"/ffls/{ffl_id}", status_code=302)
 
@@ -1830,7 +1903,8 @@ def individual_edit(
     if not ind:
         raise HTTPException(status_code=404)
     return templates.TemplateResponse(request, "individual_form.html", {
-        "request": request, "user": user, "individual": ind
+        "request": request, "user": user, "individual": ind,
+        "transaction_count": len(parties.transactions(db, ind)),
     })
 
 
@@ -1853,8 +1927,9 @@ async def individual_update(
     errors = []
     date_of_birth = _form_date(form, "date_of_birth", "Date of Birth", errors)
     dl_expiration = _form_date(form, "dl_expiration", "DL Expiration Date", errors)
-    before = _audit_values(db, ind)
+    before, details_before = _audit_values(db, ind), parties.current_details(ind)
     if errors:
+        count = len(parties.transactions(db, ind))
         # Detach the record so the entries shown again are never saved.
         db.expunge(ind)
 
@@ -1875,11 +1950,14 @@ async def individual_update(
     ind.notes = f("notes")
     if errors:
         return templates.TemplateResponse(request, "individual_form.html", {
-            "request": request, "user": user, "individual": ind, "errors": errors
+            "request": request, "user": user, "individual": ind, "errors": errors,
+            "transaction_count": count, "correct_entries": form.get("correct_entries"),
         }, status_code=400)
 
+    carried = parties.update_transactions(db, ind, details_before,
+                                          correct=bool(form.get("correct_entries")))
     write_audit_changes(db, user=user, request=request, entity_type="individual", record=ind,
-                        before=before, summary=f"Edited {_audit_name(ind)}")
+                        before=before, summary=f"Edited {_audit_name(ind)}", extra=tuple(carried))
     db.commit()
     return RedirectResponse(url=f"/individuals/{individual_id}", status_code=302)
 

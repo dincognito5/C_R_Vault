@@ -346,7 +346,7 @@ def test_ad_record_prints_the_address_of_a_linked_party(client, db, ad_record, k
                **{f"acquired_from_{field}": pid, f"disposed_to_{field}": pid})
     row = ad_record(fid)
     assert row["from_address"] == PRINTED and row["to_address"] == PRINTED
-    assert client.get(f"/firearms/{fid}").text.count(PRINTED) == 2
+    assert client.get(f"/firearms/{fid}").text.count(f'<div class="value">{PRINTED}</div>') == 2
 
 
 def test_other_source_and_recipient_addresses_can_be_entered(client, db, ad_record):
