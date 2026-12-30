@@ -67,9 +67,10 @@ services:
       TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
     volumes:
       - uploads:/app/uploads
-      # Automatic pre-restore database snapshots (kept apart from uploads so
-      # they never end up inside full backups).
-      - backups:/app/backups
+      # Automatic daily backups and pre-restore snapshots (kept apart from
+      # uploads so they never end up inside full backups). By default a Docker
+      # volume; set CRVAULT_BACKUP_DIR in .env to use a folder on the host.
+      - "${CRVAULT_BACKUP_DIR:-backups}:/app/backups:z"
       # SSL certificate and key, read-only. Not baked into the image (see
       # .dockerignore). If ssl/ has no certificate, the app serves plain HTTP.
       # "z" lets the container read it on SELinux hosts such as RHEL; it is

@@ -6,6 +6,12 @@
 {% endblock %}
 
 {% block content %}
+{% if backup_problem %}
+<div class="alert alert-error" style="margin-bottom:16px;">
+    <strong>Automatic backups need attention.</strong> {{ backup_problem }}
+    <a href="/settings/backup" class="text-accent">Open Backup &amp; Restore</a>.
+</div>
+{% endif %}
 {% if show_license_alert %}
 <div class="alert {{ 'alert-error' if license_days < 0 else 'alert-warning' }}" style="margin-bottom:16px;">
     {% if license_days < 0 %}

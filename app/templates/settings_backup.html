@@ -36,6 +36,72 @@
     </div>
 </div>
 
+{# ── Automatic backups ── #}
+<div class="card mb-24">
+    <div class="card-title" style="margin-bottom:10px;">Automatic Backups</div>
+    {% if auto_problem %}
+    <div class="alert alert-error">{{ auto_problem }}</div>
+    {% endif %}
+    <p class="text-muted" style="font-size:13px; line-height:1.8; margin-bottom:14px;">
+        Last successful backup:
+        <strong {% if auto_status.last_success %}data-time="{{ auto_status.last_success }}"{% endif %}>{{ auto_status.last_success or 'none yet' }}</strong><br>
+        {% if auto.enabled %}
+        Next backup: <strong data-time="{{ auto_next }}">{{ auto_next }}</strong>
+        {% if auto_status.ok == false %}(until one succeeds, it tries again every hour){% elif not auto_status.last_success %}(the first one starts about a minute after the server does){% endif %}
+        {% else %}
+        <strong style="color:var(--danger);">Automatic backups are off.</strong>
+        {% endif %}
+    </p>
+    <form method="post" action="/settings/backup/auto">
+        <div class="form-grid">
+            <div class="form-group">
+                <label>Schedule</label>
+                <div class="checkbox-row">
+                    <input type="checkbox" id="auto-enabled" name="enabled" value="1" {% if auto.enabled %}checked{% endif %}
+                           style="width:16px;height:16px;accent-color:var(--accent);">
+                    <label for="auto-enabled" style="text-transform:none;letter-spacing:0;font-size:13px;">Back up every day</label>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>Time (server time, {{ server_zone }})</label>
+                <select name="hour">
+                    {% for h in range(24) %}
+                    <option value="{{ h }}" {% if h == auto.hour %}selected{% endif %}>{{ '%02d:00' % h }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="form-group">
+                <label>Backups to keep</label>
+                <input type="number" name="keep" min="1" max="{{ auto_keep_max }}" required value="{{ auto.keep }}">
+            </div>
+            <div class="form-group">
+                <label>Contents</label>
+                <select name="contents">
+                    <option value="full" {% if auto.contents == 'full' %}selected{% endif %}>Database + files</option>
+                    <option value="database" {% if auto.contents == 'database' %}selected{% endif %}>Database only (no photos)</option>
+                </select>
+            </div>
+        </div>
+        <div style="margin-top:14px;"><button type="submit" class="btn btn-primary">Save Settings</button></div>
+    </form>
+    <form method="post" action="/settings/backup/auto/run" style="margin-top:12px;">
+        <button type="submit" class="btn btn-secondary">Back Up Now</button>
+    </form>
+    {% if auto_backups %}
+    <ul style="font-size:13px; line-height:2; padding-left:20px; margin-top:14px;">
+        {% for name, size in auto_backups %}
+        <li><a href="/settings/backup/auto/{{ name }}" class="text-accent">{{ name }}</a>
+            <span class="text-muted">({{ (size / 1048576) | round(1) }} MB)</span></li>
+        {% endfor %}
+    </ul>
+    {% endif %}
+    <p class="text-muted" style="font-size:13px; line-height:1.6; margin-top:14px;">
+        <strong>These are stored on this server.</strong> They protect against mistakes, not against losing the
+        server or its disk, so copy one to another device regularly. To restore one, download it and use the
+        matching section below.
+    </p>
+</div>
+
 {# ── Restore ── #}
 <div style="display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:20px;">
 
@@ -163,5 +229,13 @@
         </button>
     </form>
 </div>
+
+<script>
+// Show server times in the viewer's own time zone
+document.querySelectorAll('[data-time]').forEach(function(el) {
+    var t = new Date(el.getAttribute('data-time'));
+    if (!isNaN(t)) el.textContent = t.toLocaleString();
+});
+</script>
 
 {% endblock %}

@@ -258,6 +258,8 @@ st.append(P("8. Backup & Restore",h1)); st.append(HR())
 st.append(P("Settings \u2192 Backup & Restore (admin only). Regular backups are strongly recommended, especially before upgrades or migrating hosts.",body))
 st.append(B("<b>Database Only (.sql)</b> \u2014 all records, users, FFLs, individuals, license histories, and the audit log. No uploaded files."))
 st.append(B("<b>Full Backup (.zip)</b> \u2014 database plus all uploaded photos/documents. Recommended for disaster recovery and for moving between Docker hosts."))
+st.append(B("<b>Automatic backups</b> \u2014 on by default (v1.9.0+): database and files, every day at 07:00 server time, keeping the newest 14. Under <i>Automatic Backups</i> you can change the time, number and contents, use <b>Back Up Now</b>, or download a backup. Admins see a warning on the dashboard if one fails."))
+st.append(WARN("Automatic backups are stored on the server itself. They don't protect against losing the server or its disk, so copy one to another device regularly."))
 st.append(P("To restore: choose the matching section, select your file, type <font name='Courier'>RESTORE</font> to confirm, and click Restore. It runs in the background and you return to the main page; the result (success or failure) is shown at the top of the Backup &amp; Restore page.",body))
 st.append(B("<b>Automatic safety backup</b> \u2014 before every restore, the current database is saved automatically. The five most recent are listed under <i>Automatic Pre-Restore Backups</i> and can be downloaded and restored to undo a restore."))
 st.append(B("<b>All or nothing</b> \u2014 if the backup file contains any error, the restore is rolled back and nothing changes."))
@@ -320,6 +322,7 @@ for issue,steps in [
 ("Audit Log, FFL History, or profile page is empty/errors",["From v1.6.1, missing tables and columns are created automatically at startup \u2014 rebuild and check docker compose logs web for [crvault] schema messages. On older versions, apply the bundled migrations: crvault_add_audit_log.sql, crvault_add_ffl_history.sql, and crvault_add_user_license.sql."]),
 ("Shareable list opens with odd characters in Excel",["Use the CSV option, which is saved with a UTF-8 marker so Excel shows accented names correctly; open it by double-clicking rather than pasting."]),
 ("Restore appears to hang",["It runs in the background \u2014 wait 10\u201315 seconds, then check the result at the top of Settings \u2192 Backup &amp; Restore."]),
+("\"Automatic backups need attention\"",["The dashboard message says why. Common causes are a nearly full disk (1 GB must stay free) or a backup folder the app can't write to. It tries again every hour; use Back Up Now to test a fix."]),
 ("Restore failed",["Nothing was changed. The message on the Backup &amp; Restore page names the first error in the backup file."]),
 ("Cannot delete an FFL / individual",["A firearm still references it \u2014 reassign or delete those firearms first."]),
 ("Dropdowns not working on the firearm form",["Check the browser console (F12) for a JavaScript error, often a stray non-ASCII character from a customized template."])]:

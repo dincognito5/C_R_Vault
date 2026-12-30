@@ -309,6 +309,7 @@ st.append(PageBreak())
 # 5 Upgrading
 st.append(P("5. Upgrading",h1)); st.append(HR())
 st.append(WARN("Always download a full backup (Settings \u2192 Backup & Restore) before upgrading."))
+st.append(NOTE("<b>Where automatic backups go (v1.9.0+).</b> By default they are kept in a Docker volume. To copy them to another device more easily, set <font name='Courier'>CRVAULT_BACKUP_DIR</font> in .env to the full path of a host folder used for nothing else, then run <font name='Courier'>docker compose up -d</font>. The files contain personal data, so on Linux only root and the app can read them. Backups already in the volume are not moved; download any you need first."))
 st.append(P("Copy the new files over the old ones, then rebuild:",body))
 st.append(CODE("cd /opt/crvault      # or C:\\C&R on Windows\ndocker compose down\ndocker compose up -d --build"))
 st.append(NOTE("Code and template changes always require <font name='Courier'>docker compose up -d --build</font> \u2014 a plain restart keeps running the old image, because the application code is built into the image rather than mounted. After rebuilding, hard-refresh the browser (Ctrl+Shift+R)."))
@@ -322,7 +323,7 @@ st.append(PageBreak())
 # 7 File structure
 st.append(P("7. File Structure Reference",h1)); st.append(HR())
 st.append(mktable([["File / Directory","Description"],
-["docker-compose.yml","Defines the db, db-init and web services (restart: unless-stopped) and the pgdata, uploads and backups volumes. Port: CRVAULT_PUBLISH in .env."],
+["docker-compose.yml","Defines the db, db-init and web services (restart: unless-stopped) and the pgdata, uploads and backups volumes. Port: CRVAULT_PUBLISH in .env. Backup folder: CRVAULT_BACKUP_DIR."],
 ["docker-entrypoint.sh","Container start-up: prepares the data volumes and TLS files, then runs the app as the unprivileged crvault user (v1.8.0+)."],
 ["db/app-role.sql, db/init-app-role.sh","Run by db-init on every start: create/update the app's unprivileged database account and give it the app's tables (v1.8.0+)."],
 ["Dockerfile","Builds the web container image."],
@@ -337,6 +338,7 @@ st.append(mktable([["File / Directory","Description"],
 ["app/main.py","FastAPI routes and startup logic."],
 ["app/models.py","Database models (firearms, FFLs, individuals, users, audit_log, license history tables)."],
 ["app/auth.py","JWT auth, password hashing, SECRET_KEY enforcement."],
+["app/autobackup.py","Automatic daily backups: schedule, checks and clean-up (v1.9.0+)."],
 ["app/reports.py","PDF generation (A&D, insurance, firearm summary)."],
 ["app/templates/","Jinja2 HTML templates."],
 ["app/static/","Static assets and uploaded files."],
@@ -345,6 +347,7 @@ st.append(mktable([["File / Directory","Description"],
 ["crvault_add_user_license.sql","Migration: adds users.license_expiration and user_license_history (v1.6.0+)."],
 ["app/database.py","Engine, sessions, and the automatic startup schema update (v1.6.1+)."],
 ["CR_Vault_User_Manual.pdf","User manual (also served via the in-app Help link)."]],[2.5*inch,4.0*inch]))
+st.append(PageBreak())
 st.append(P("8. Applying SQL Patches & Migrations",h1)); st.append(HR())
 st.append(P("Schema changes are applied automatically at startup from v1.6.1, so SQL files are now mainly for data corrections, for installs older than v1.6.1, or for re-running a bundled migration by hand. Two methods:",body))
 st.append(P("<b>Method A \u2014 Web UI (Recommended)</b>",h3))

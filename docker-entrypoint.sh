@@ -35,7 +35,10 @@ for dir in /app/uploads /app/backups; do
     # Only chown when something isn't ours yet (fast on every later start).
     if [ -n "$(find "$dir" ! -user "$APP_USER" -print -quit)" ]; then
         echo "[crvault] giving $dir to $APP_USER"
-        chown -R "$APP_USER:$APP_USER" "$dir"
+        # Don't refuse to start if the folder's file system can't do this; a
+        # folder that isn't writable is reported on the dashboard instead.
+        chown -R "$APP_USER:$APP_USER" "$dir" \
+            || echo "[crvault] WARNING: could not change the owner of $dir"
     fi
 done
 

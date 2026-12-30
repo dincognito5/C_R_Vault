@@ -31,6 +31,8 @@ os.environ.setdefault("SECRET_KEY", "test-" + "x" * 64)
 os.environ.setdefault("DATABASE_URL", f"sqlite:///{(_TMP / 'test.db').as_posix()}")
 os.environ.setdefault("UPLOAD_DIR", str(_TMP / "uploads"))
 os.environ.setdefault("TRUSTED_PROXIES", "")
+os.environ.setdefault("BACKUP_DIR", str(_TMP / "backups"))
+os.environ["BACKUP_SCHEDULER"] = "off"
 os.environ.setdefault("ADMIN_USERNAME", "admin")
 os.environ.setdefault("ADMIN_PASSWORD", "test-admin-password-123")
 

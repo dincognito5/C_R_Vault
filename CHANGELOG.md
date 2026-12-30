@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.9.0] - 2026-12-30
+
+### Added
+- **Automatic daily backups**, on by default: database and uploaded files,
+  every day at 07:00 server time (UTC unless changed), keeping the newest 14.
+  Change the time, number and contents, back up now, or download a backup
+  under Settings -> Backup & Restore. A backup missed while the server was
+  off is made after it starts.
+- Admins see a warning on the dashboard if an automatic backup fails or none
+  has succeeded for two days. Failures are also in the audit log.
+- `CRVAULT_BACKUP_DIR` in `.env` (optional) stores the backups in a folder on
+  the host instead of a Docker volume, so they are easy to copy elsewhere.
+
+### Notes
+- Each backup is checked before older ones are removed. A failed backup never
+  removes an old one, and a backup is skipped if it would leave less than
+  1 GB of disk space free.
+- Automatic backups are stored on the same server, so keep copying one to
+  another device regularly.
+
+### Migration
+- None. The first automatic backup starts about a minute after the update.
+
 ## [1.8.5] - 2026-12-30
 
 ### Added

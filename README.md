@@ -1,7 +1,7 @@
 # C&R Vault
 
 **Self-Hosted Firearms Inventory System**  
-*Version 1.8.5*
+*Version 1.9.0*
 
 A self-hosted web application for firearms collectors, with a focus on
 Curios & Relics (C&R) FFL license holders. Provides ATF-compliant
@@ -18,7 +18,7 @@ insurance valuation reports, FFL dealer tracking, and multi-user access control.
 - Photo and document attachments per firearm
 - PDF report generation (A&D record, insurance valuation)
 - Multi-user access with role-based permissions (admin, write, read)
-- Backup and restore (database-only or full with attachments)
+- Automatic daily backups, plus manual backup and restore (database-only or full with attachments)
 - Dark and light mode
 - Self-hosted — your data never leaves your network
 

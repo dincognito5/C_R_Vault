@@ -56,6 +56,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_, desc, asc, cast, Integer, case
 
+from app import autobackup
 from app.database import get_db, init_db
 from app.models import Firearm, FFL, Individual, Attachment, User, FirearmType, AcquisitionType, DispositionType, FFLDirectory, FFLLicenseHistory, UserLicenseHistory, AuditLog
 from app.auth import (
@@ -248,10 +249,14 @@ def _contained_path(base: Path, relative: str) -> Optional[Path]:
 async def lifespan(_app: FastAPI):
     """Run startup() once when the server starts (replaces @app.on_event)."""
     startup()
+    stop = threading.Event()
+    if os.getenv("BACKUP_SCHEDULER", "on") != "off":  # tests turn it off
+        threading.Thread(target=_backup_loop, args=(stop,), daemon=True).start()
     yield
+    stop.set()
 
 
-app = FastAPI(title="C&R Vault", version="1.8.5", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.9.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -636,6 +641,7 @@ def dashboard(
         "user": user,
         "license_days": license_days,
         "show_license_alert": show_license_alert,
+        "backup_problem": _backup_problem() if user.role == "admin" else None,
         "stats": {
             "total": total,
             "nfa": nfa_count,
@@ -2193,8 +2199,14 @@ def _first_error(stderr: str) -> str:
     return line[:300]
 
 
-def _run_restore(sql_path: Path, *, source: str, username: str, ip: str,
-                 zip_path: Optional[Path] = None, log=None) -> dict:
+def _run_restore(sql_path: Path, **kwargs) -> dict:
+    """Run _restore_locked() once no automatic backup is being written."""
+    with _backup_lock:
+        return _restore_locked(sql_path, **kwargs)
+
+
+def _restore_locked(sql_path: Path, *, source: str, username: str, ip: str,
+                    zip_path: Optional[Path] = None, log=None) -> dict:
     """Restore the database from `sql_path` safely (see the section comment).
 
     If `zip_path` is given (a full backup), its uploaded files are extracted
@@ -2266,6 +2278,133 @@ def _run_restore(sql_path: Path, *, source: str, username: str, ip: str,
     return status
 
 
+# ── Automatic backups ─────────────────────────────────────────────────────────
+# The schedule and file handling are in autobackup.py.
+
+# Held while a backup or a restore runs, so a backup can't capture a
+# half-restored set of files.
+_backup_lock = threading.Lock()
+
+# The last result, if it couldn't be written to the backup folder. Without it,
+# an unwritable folder would go unreported and be retried every minute.
+_unsaved_backup_status: Optional[dict] = None
+
+
+def _backup_state() -> tuple:
+    """Automatic backup (settings, status), including an unsaved status."""
+    settings, status = autobackup.load_state(BACKUP_DIR)
+    return settings, _unsaved_backup_status or status
+
+
+def _backup_problem() -> Optional[str]:
+    """What is wrong with automatic backups, for the dashboard; None if fine."""
+    settings, status = _backup_state()
+    return autobackup.problem(settings, status, autobackup.now_local())
+
+
+def _auto_backup(username: str = "system", ip: str = "", only_if_due: bool = False) -> None:
+    """Make an automatic backup now, unless one or a restore is running.
+
+    Scheduled runs are only audited when they start to fail, so the log isn't
+    filled with a line a day. Runs a user asked for are always audited.
+    """
+    global _unsaved_backup_status
+    if not _backup_lock.acquire(blocking=False):
+        return
+    try:
+        settings, before = _backup_state()
+        if only_if_due and not autobackup.is_due(settings, before, autobackup.now_local()):
+            return
+        status = autobackup.run(BACKUP_DIR, UPLOAD_DIR, _pg_dump_bytes, settings, before)
+        print(f"[crvault] automatic backup: {status['message']}", flush=True)
+        # Save the result before auditing it: the database may be what's down.
+        try:
+            autobackup.save_state(BACKUP_DIR, status=status)
+            _unsaved_backup_status = None
+        except OSError:
+            _unsaved_backup_status = status
+        try:
+            if not status["ok"] and (username != "system" or before.get("ok") is not False):
+                _record_restore("backup_failed", username, ip,
+                                f"Automatic backup failed: {status['message']}")
+            elif status["ok"] and username != "system":
+                _record_restore("backup", username, ip, status["message"])
+        except Exception as e:
+            print(f"[crvault] automatic backup: could not write the audit log: {e}", flush=True)
+    finally:
+        _backup_lock.release()
+
+
+def _backup_loop(stop: threading.Event) -> None:
+    """Background thread: once a minute, make a backup if one is due."""
+    while not stop.wait(60):
+        try:
+            _auto_backup(only_if_due=True)
+        except Exception as e:  # keep the schedule alive whatever happens
+            print(f"[crvault] automatic backup: unexpected error: {e}", flush=True)
+
+
+@app.post("/settings/backup/auto")
+def save_auto_backup(
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+    enabled: str = Form(""),
+    hour: str = Form(""),
+    keep: str = Form(""),
+    contents: str = Form(""),
+):
+    """Save the automatic backup settings (admin only)."""
+    require_admin(user)
+    try:
+        wanted = {"enabled": bool(enabled), "hour": int(hour), "keep": int(keep), "contents": contents}
+    except ValueError:
+        wanted = None
+    if wanted is None or autobackup.clean_settings(wanted) != wanted:
+        return RedirectResponse(
+            url=f"/settings/backup?error=Choose+an+hour+and+keep+1+to+{autobackup.KEEP_MAX}+backups",
+            status_code=302)
+    try:
+        autobackup.save_state(BACKUP_DIR, settings=wanted)
+    except OSError:
+        return RedirectResponse(url="/settings/backup?error=The+backup+folder+is+not+writable",
+                                status_code=302)
+    write_audit(db, username=user.username, action="update", entity_type="backup",
+                detail=(f"Automatic backups {'on' if wanted['enabled'] else 'OFF'}, "
+                        f"{wanted['contents']}, hour {hour}, keep {keep}"), request=request)
+    db.commit()
+    return RedirectResponse(url="/settings/backup?msg=Automatic+backup+settings+saved", status_code=302)
+
+
+@app.post("/settings/backup/auto/run")
+def run_auto_backup(request: Request, user: User = Depends(get_current_user)):
+    """Start an automatic backup now, in the background (admin only)."""
+    require_admin(user)
+    if _backup_lock.locked():
+        return RedirectResponse(url="/settings/backup?error=A+backup+or+restore+is+already+running",
+                                status_code=302)
+    threading.Thread(target=_auto_backup, args=(user.username, _client_ip(request)),
+                     daemon=True).start()
+    return RedirectResponse(
+        url="/settings/backup?msg=Backup+started.+Reload+this+page+in+a+moment+to+see+the+result",
+        status_code=302)
+
+
+@app.get("/settings/backup/auto/{name}")
+def download_auto_backup(name: str, request: Request, db: Session = Depends(get_db),
+                         user: User = Depends(get_current_user)):
+    """Download one of the automatic backups (admin only)."""
+    require_admin(user)
+    path = _contained_path(BACKUP_DIR, name) if autobackup.NAME_RE.match(name) else None
+    if path is None or not path.exists():
+        raise HTTPException(status_code=404)
+    write_audit(db, username=user.username, action="export", entity_type="backup",
+                detail=f"Downloaded automatic backup {name}", request=request)
+    db.commit()
+    return FileResponse(str(path), filename=name,
+                        media_type="application/zip" if name.endswith(".zip") else "application/sql")
+
+
 @app.get("/settings/backup")
 def backup_page(
     request: Request,
@@ -2277,10 +2416,19 @@ def backup_page(
     """Render the Backup & Restore settings page (admin only)."""
     if user.role != "admin":
         raise HTTPException(status_code=403)
+    settings, status = _backup_state()
+    now = autobackup.now_local()
     return templates.TemplateResponse(request, "settings_backup.html", {
         "request": request, "user": user, "msg": msg, "error": error,
         "last_restore": _read_restore_status(),
         "snapshots": _list_snapshots(),
+        "auto": settings,
+        "auto_status": status,
+        "auto_problem": autobackup.problem(settings, status, now),
+        "auto_next": autobackup.next_scheduled(settings, now).isoformat(timespec="seconds"),
+        "auto_backups": autobackup.list_backups(BACKUP_DIR),
+        "auto_keep_max": autobackup.KEEP_MAX,
+        "server_zone": now.tzname(),
     })
 
 
@@ -2335,12 +2483,7 @@ def backup_full(request: Request, db: Session = Depends(get_db),
 
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(f"crvault_db_{ts}.sql", dump)
-        if UPLOAD_DIR.exists():
-            for f in UPLOAD_DIR.rglob("*"):
-                if f.is_file():
-                    zf.write(f, Path("uploads") / f.relative_to(UPLOAD_DIR))
+    autobackup.write_full_zip(buf, dump, ts, UPLOAD_DIR)
 
     write_audit(db, username=user.username, action="export", entity_type="backup",
                 detail="Downloaded full backup (database + files)", request=request)
