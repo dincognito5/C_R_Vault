@@ -240,7 +240,7 @@ st.append(P("<b>Sign out other sessions</b> on the same page signs you out every
 st.append(P("7.2 Your License Expiration & History",h2))
 st.append(P("Enter your own C&amp;R / FFL license <b>expiration date</b> on the profile page. When your license is within 90 days of expiring, a warning banner appears at the top of the dashboard; once it has expired, the banner turns red. The banner links straight to the profile page.",body))
 st.append(P("When you renew, update the license number and expiration on your profile and save. The previous number and expiration are recorded automatically and listed in a <b>License History</b> section on the profile page, so you keep a record of which license was in effect when. Reports always use the current number. Entering a license for the first time is not recorded as a renewal.",body))
-st.append(NOTE("Profile saves are recorded in the audit log, noting any license number or expiration change. Password changes are logged only as \"password changed.\""))
+st.append(NOTE("Profile saves are recorded in the audit log with the old and new values. Password changes are logged only as \"password changed.\""))
 st.append(P("7.3 Managing Users & Roles",h2))
 st.append(P("Three roles, admin-only management under Settings \u2192 Users.",body))
 st.append(mktable([["Action","Admin","Write","Read"],
@@ -249,7 +249,7 @@ st.append(mktable([["Action","Admin","Write","Read"],
 ["Manage users","Yes","No","No"],["Backup / Restore","Yes","No","No"],
 ["FFL Directory import","Yes","No","No"],["View audit log","Yes","No","No"]],[3.0*inch,1.05*inch,1.05*inch,1.05*inch]))
 st.append(P("7.4 Audit Log",h2))
-st.append(P("Settings \u2192 Audit Log (admin only) records logins, failed login attempts, and create / update / delete actions on firearms, FFLs, individuals, and users, plus admin actions such as database restores and SQL patches. Each entry captures the timestamp, username, action, record type and ID, a short detail, and the client IP address. FFL renewals and profile changes are recorded as update entries noting old and new license numbers; password changes appear as \"password changed\" with no password data. Shareable-list downloads appear as <b>export</b> entries listing the format, item count, and columns.",body))
+st.append(P("Settings \u2192 Audit Log (admin only) records logins, failed login attempts, and create / update / delete actions on firearms, FFLs, individuals, and users, plus admin actions such as database restores and SQL patches. Each entry captures the timestamp, username, action, record type and ID, a short detail, and the client IP address. Edits list each changed value, old and new (v1.12.0+), which can include personal details such as birth dates and ID numbers; these stay in the log, and in backups, after the record itself is deleted. Files added or deleted, changed descriptions, and a changed main photo are recorded too; password changes appear as \"password changed\" with no password data. Shareable-list downloads appear as <b>export</b> entries listing the format, item count, and columns.",body))
 st.append(P("Filter by action, by a date range (From / To, inclusive), and by row limit (100 / 500 / 1000 / All). Filters combine; Clear resets them. The log is append-only and included in database backups.",body))
 st.append(PageBreak())
 

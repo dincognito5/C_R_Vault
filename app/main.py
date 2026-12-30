@@ -55,7 +55,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import or_, desc, asc, cast, Integer, case
+from sqlalchemy import or_, desc, asc, cast, Boolean, Integer, case
 
 from app import autobackup
 from app.database import get_db, init_db
@@ -257,7 +257,7 @@ async def lifespan(_app: FastAPI):
     stop.set()
 
 
-app = FastAPI(title="C&R Vault", version="1.11.0", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.12.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -402,8 +402,9 @@ async def security_headers(request: Request, call_next):
 
 # ── Audit logging ─────────────────────────────────────────────────────────────
 def write_audit(db: Session, *, username: str, action: str, entity_type: str,
-                entity_id="", detail: str = "", request: Request = None) -> None:
-    """Append an entry to the audit log.
+                entity_id="", detail: str = "", request: Request = None,
+                limit: Optional[int] = 1000) -> None:
+    """Append an entry to the audit log. See write_audit_changes() for edits.
 
     Best-effort: any failure here must never block the underlying action, so
     the write is wrapped in a try/except. Call this after the main change has
@@ -418,6 +419,8 @@ def write_audit(db: Session, *, username: str, action: str, entity_type: str,
         entity_id:   Identifier of the affected record, if applicable.
         detail:      Short human-readable description.
         request:     Optional request, used to capture the client IP.
+        limit:       Longest detail to store. None only for edits and files,
+                     whose values and names are already limited one by one.
     """
     try:
         ip = _client_ip(request) if request is not None else ""
@@ -426,12 +429,98 @@ def write_audit(db: Session, *, username: str, action: str, entity_type: str,
             action=action,
             entity_type=entity_type,
             entity_id=str(entity_id) if entity_id != "" else "",
-            detail=detail[:1000] if detail else "",
+            detail=detail[:limit] if detail else "",
             ip_address=ip,
         ))
     except Exception:
         # Auditing must never break the primary operation.
         pass
+
+
+# Columns that say nothing about an edit: set by the app, or following from
+# another column (is_active is simply "no disposal date").
+AUDIT_SKIP = {"id", "created_at", "updated_at", "is_active"}
+
+# The profile columns to record. An allow-list, so that the password hash can
+# never end up in the log.
+AUDIT_PROFILE = ("full_name", "ffl_number", "license_expiration", "address_line1", "address_line2",
+                 "city", "state", "zip_code", "phone")
+
+# Column names that don't read well with "_" replaced by a space
+AUDIT_LABELS = {
+    "ffl_number": "FFL number", "acquired_from_ffl_id": "acquired from FFL",
+    "acquired_from_individual_id": "acquired from individual", "disposed_to_ffl_id": "disposed to FFL",
+    "disposed_to_individual_id": "disposed to individual", "is_nfa": "NFA",
+    "nfa_transfer_type": "NFA transfer type", "is_curio_relic": "C&R", "listing_url": "listing URL",
+    "cr_eligibility_note": "C&R eligibility note", "stock_grip": "stock/grip", "caliber_gauge": "caliber/gauge",
+    "dl_number": "DL number", "dl_state": "DL state", "dl_expiration": "DL expiration",
+}
+AUDIT_VALUE_MAX = 5000  # longer values are shortened, with their length noted
+
+
+def _audit_name(record) -> str:
+    """How the audit log refers to a firearm, dealer or individual."""
+    if isinstance(record, Firearm):
+        return f"{record.manufacturer} {record.model} S/N:{record.serial_number}"
+    if isinstance(record, Individual):
+        return f"{record.first_name} {record.last_name}"
+    return record.business_name
+
+
+def _audit_text(value) -> str:
+    """A value as shown in the audit log, always on one line."""
+    if value is None or value == "":
+        return "(empty)"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, float):
+        return f"{value:.2f}"
+    if isinstance(value, (int, date)):
+        return str(value)
+    text = " / ".join(str(getattr(value, "value", value)).splitlines())
+    if len(text) > AUDIT_VALUE_MAX:
+        return f'"{text[:AUDIT_VALUE_MAX]}..." ({len(str(value))} characters)'
+    return f'"{text}"'
+
+
+def _audit_values(db: Session, record, columns=None) -> dict:
+    """The record's current values, to compare against after an edit.
+
+    A linked dealer or individual is given by name, because the name still
+    means something after that record has been deleted.
+    """
+    values = {}
+    for column in record.__table__.columns:
+        key = column.key
+        if key in AUDIT_SKIP or (columns is not None and key not in columns):
+            continue
+        value = getattr(record, key)
+        if column.foreign_keys and value is not None:
+            model = FFL if key.endswith("_ffl_id") else Individual
+            linked = db.get(model, value)
+            value = f"{_audit_name(linked)} (record {value})" if linked else f"record {value}"
+        elif isinstance(column.type, Boolean):
+            value = bool(value)
+        values[key] = None if value == "" else value
+    return values
+
+
+def write_audit_changes(db: Session, *, user: User, request: Request, entity_type: str,
+                        record, before: dict, summary: str, labels: Optional[dict] = None,
+                        extra: tuple = ()) -> None:
+    """Log an edit: the summary, then one line per changed value, old -> new.
+
+    `before` is _audit_values() from before the edit; the same columns are
+    compared now. `extra` holds further lines, such as "password changed".
+    """
+    labels = {**AUDIT_LABELS, **(labels or {})}
+    after = _audit_values(db, record, columns=before)
+    lines = [f"{labels.get(k, k.replace('_', ' '))}: {_audit_text(before[k])} -> {_audit_text(after[k])}"
+             for k in before if before[k] != after[k]]
+    lines += extra
+    write_audit(db, username=user.username, action="update", entity_type=entity_type,
+                entity_id=record.id, request=request, limit=None,
+                detail="\n".join([summary, *lines]) if lines else f"{summary} (no changes)")
 
 
 def format_phone(value: str) -> str:
@@ -1030,6 +1119,7 @@ async def firearm_update(
 
     if errors:
         return refuse(firearm, errors)
+    before = _audit_values(db, firearm)
     _apply_firearm_values(firearm, values)
     try:
         db.flush()
@@ -1042,10 +1132,8 @@ async def firearm_update(
             raise HTTPException(status_code=404)
         return refuse(firearm, [message])
 
-    write_audit(db, username=user.username, action="update", entity_type="firearm",
-                entity_id=firearm_id,
-                detail=f"Edited {firearm.manufacturer} {firearm.model} S/N:{firearm.serial_number}",
-                request=request)
+    write_audit_changes(db, user=user, request=request, entity_type="firearm", record=firearm,
+                        before=before, summary=f"Edited {_audit_name(firearm)}")
     db.commit()
     return RedirectResponse(url=f"/firearms/{firearm_id}", status_code=302)
 
@@ -1135,6 +1223,47 @@ def _sniff_mime(data: bytes, declared: str) -> bool:
     return False
 
 
+async def _save_uploads(db: Session, files: List[UploadFile], prefix: str, **owner) -> List[str]:
+    """Check and store uploaded files; return the names of those accepted.
+
+    Disallowed types, oversized files and files whose contents don't match
+    their declared type are skipped. `owner` is the attachment's foreign key,
+    e.g. firearm_id=5.
+    """
+    [owner_id] = owner.values()
+    saved = []
+    for file in files:
+        if file.content_type not in ALLOWED_EXTENSIONS:
+            continue
+        contents = await file.read()
+        if len(contents) > MAX_FILE_SIZE:
+            continue
+        if not _sniff_mime(contents, file.content_type):
+            continue
+        ext = Path(file.filename).suffix.lower()
+        stored_name = f"{prefix}_{owner_id}_{uuid.uuid4().hex}{ext}"
+        with open(UPLOAD_DIR / stored_name, "wb") as out:
+            out.write(contents)
+        db.add(Attachment(
+            filename=stored_name,
+            original_filename=file.filename,
+            mime_type=file.content_type,
+            file_size=len(contents),
+            **owner,
+        ))
+        saved.append(file.filename)
+    return saved
+
+
+def _audit_upload(db: Session, user: User, request: Request, record, saved: List[str]) -> None:
+    """Record which files were added to a firearm, dealer or individual."""
+    if saved:
+        write_audit(db, username=user.username, action="upload",
+                    entity_type=type(record).__name__.lower(), entity_id=record.id,
+                    detail=f"Added {len(saved)} file{'' if len(saved) == 1 else 's'} to "
+                           f"{_audit_name(record)}: {', '.join(saved)}", request=request, limit=None)
+
+
 @app.post("/firearms/{firearm_id}/upload")
 async def upload_firearm_file(
     request: Request,
@@ -1148,26 +1277,7 @@ async def upload_firearm_file(
     if not firearm:
         raise HTTPException(status_code=404)
 
-    for file in files:
-        if file.content_type not in ALLOWED_EXTENSIONS:
-            continue  # skip disallowed types silently
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            continue  # skip oversized files
-        if not _sniff_mime(contents, file.content_type):
-            continue  # declared type doesn't match actual file contents — skip
-        ext = Path(file.filename).suffix.lower()
-        stored_name = f"firearm_{firearm_id}_{uuid.uuid4().hex}{ext}"
-        dest = UPLOAD_DIR / stored_name
-        with open(dest, "wb") as out:
-            out.write(contents)
-        db.add(Attachment(
-            filename=stored_name,
-            original_filename=file.filename,
-            mime_type=file.content_type,
-            file_size=len(contents),
-            firearm_id=firearm_id,
-        ))
+    saved = await _save_uploads(db, files, "firearm", firearm_id=firearm_id)
 
     db.flush()
 
@@ -1179,12 +1289,24 @@ async def upload_firearm_file(
     if len(image_atts) == 1:
         image_atts[0].is_primary = True
 
-    write_audit(db, username=user.username, action="update", entity_type="firearm",
-                entity_id=firearm_id,
-                detail=f"Edited {firearm.manufacturer} {firearm.model} S/N:{firearm.serial_number}",
-                request=request)
+    _audit_upload(db, user, request, firearm, saved)
     db.commit()
     return RedirectResponse(url=f"/firearms/{firearm_id}", status_code=302)
+
+
+def _audit_attachment(db: Session, user: User, request: Request, att: Attachment, action: str,
+                      describe) -> None:
+    """Record a change to an attachment, under the record it belongs to.
+
+    `describe` gets that record's name and returns the text to log.
+    """
+    record = att.firearm or att.ffl or att.individual
+    if record is None:
+        entity, entity_id, name = "attachment", att.id, "(no record)"
+    else:
+        entity, entity_id, name = type(record).__name__.lower(), record.id, _audit_name(record)
+    write_audit(db, username=user.username, action=action, entity_type=entity, entity_id=entity_id,
+                detail=describe(name), request=request, limit=None)
 
 
 @app.post("/attachments/{attachment_id}/description")
@@ -1203,7 +1325,11 @@ async def update_attachment_description(
     if not att:
         raise HTTPException(status_code=404)
     form = await request.form()
-    att.description = form.get("description", "") or None
+    old, att.description = att.description or None, form.get("description", "") or None
+    if att.description != old:
+        _audit_attachment(db, user, request, att, "update",
+                          lambda owner: f"Changed the description of {att.original_filename} on {owner}\n"
+                                        f"description: {_audit_text(old)} -> {_audit_text(att.description)}")
     db.commit()
     # Redirect back to the right detail page
     if att.firearm_id:
@@ -1256,6 +1382,7 @@ def download_attachment(
 @app.post("/attachments/{attachment_id}/set-primary")
 def set_primary_attachment(
     attachment_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -1268,6 +1395,12 @@ def set_primary_attachment(
     att = db.query(Attachment).filter(Attachment.id == attachment_id).first()
     if not att or not att.firearm_id:
         raise HTTPException(status_code=404)
+    if not att.is_primary:
+        old = db.query(Attachment).filter(Attachment.firearm_id == att.firearm_id,
+                                          Attachment.is_primary.is_(True)).first()
+        was = f" (was {old.original_filename})" if old else ""
+        _audit_attachment(db, user, request, att, "update",
+                          lambda owner: f"Made {att.original_filename} the main photo of {owner}{was}")
     # Clear primary on all other attachments for this firearm
     db.query(Attachment).filter(
         Attachment.firearm_id == att.firearm_id,
@@ -1281,6 +1414,7 @@ def set_primary_attachment(
 @app.post("/attachments/{attachment_id}/delete")
 def delete_attachment(
     attachment_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -1299,6 +1433,9 @@ def delete_attachment(
     file_path = _safe_upload_path(att.filename)
     if file_path.exists():
         file_path.unlink()
+    note = f" (description: {_audit_text(att.description)})" if att.description else ""
+    _audit_attachment(db, user, request, att, "delete_file",
+                      lambda owner: f"Deleted {att.original_filename} from {owner}{note}")
     db.delete(att)
     db.commit()
     if firearm_id:
@@ -1485,6 +1622,7 @@ async def ffl_update(
 
     if errors:
         return refuse(ffl, errors)
+    before = _audit_values(db, ffl)
     apply(ffl)
     try:
         db.flush()
@@ -1505,14 +1643,12 @@ async def ffl_update(
             old_ffl_number=old_number,
             old_expiration_date=old_expiration,
         ))
-        detail = f"Renewed/updated license for {ffl.business_name}"
-        if ffl.ffl_number != old_number:
-            detail += f" ({old_number} -> {ffl.ffl_number})"
+        summary = f"Renewed/updated license for {ffl.business_name}"
     else:
-        detail = f"Edited FFL {ffl.business_name}"
+        summary = f"Edited FFL {ffl.business_name}"
 
-    write_audit(db, username=user.username, action="update", entity_type="ffl",
-                entity_id=ffl.id, detail=detail, request=request)
+    write_audit_changes(db, user=user, request=request, entity_type="ffl", record=ffl,
+                        before=before, summary=summary)
     db.commit()
     return RedirectResponse(url=f"/ffls/{ffl_id}", status_code=302)
 
@@ -1531,25 +1667,8 @@ async def upload_ffl_file(
     if not ffl:
         raise HTTPException(status_code=404)
 
-    for file in files:
-        if file.content_type not in ALLOWED_EXTENSIONS:
-            continue
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            continue
-        if not _sniff_mime(contents, file.content_type):
-            continue  # declared type doesn't match actual file contents
-        ext = Path(file.filename).suffix.lower()
-        stored_name = f"ffl_{ffl_id}_{uuid.uuid4().hex}{ext}"
-        dest = UPLOAD_DIR / stored_name
-        with open(dest, "wb") as out:
-            out.write(contents)
-        db.add(Attachment(
-            filename=stored_name, original_filename=file.filename,
-            mime_type=file.content_type, file_size=len(contents),
-            ffl_id=ffl_id,
-        ))
-
+    saved = await _save_uploads(db, files, "ffl", ffl_id=ffl_id)
+    _audit_upload(db, user, request, ffl, saved)
     db.commit()
     return RedirectResponse(url=f"/ffls/{ffl_id}", status_code=302)
 
@@ -1734,6 +1853,7 @@ async def individual_update(
     errors = []
     date_of_birth = _form_date(form, "date_of_birth", "Date of Birth", errors)
     dl_expiration = _form_date(form, "dl_expiration", "DL Expiration Date", errors)
+    before = _audit_values(db, ind)
     if errors:
         # Detach the record so the entries shown again are never saved.
         db.expunge(ind)
@@ -1758,9 +1878,8 @@ async def individual_update(
             "request": request, "user": user, "individual": ind, "errors": errors
         }, status_code=400)
 
-    write_audit(db, username=user.username, action="update", entity_type="individual",
-                entity_id=ind.id,
-                detail=f"Edited {ind.first_name} {ind.last_name}", request=request)
+    write_audit_changes(db, user=user, request=request, entity_type="individual", record=ind,
+                        before=before, summary=f"Edited {_audit_name(ind)}")
     db.commit()
     return RedirectResponse(url=f"/individuals/{individual_id}", status_code=302)
 
@@ -1779,25 +1898,8 @@ async def upload_individual_file(
     if not ind:
         raise HTTPException(status_code=404)
 
-    for file in files:
-        if file.content_type not in ALLOWED_EXTENSIONS:
-            continue
-        contents = await file.read()
-        if len(contents) > MAX_FILE_SIZE:
-            continue
-        if not _sniff_mime(contents, file.content_type):
-            continue  # declared type doesn't match actual file contents
-        ext = Path(file.filename).suffix.lower()
-        stored_name = f"ind_{individual_id}_{uuid.uuid4().hex}{ext}"
-        dest = UPLOAD_DIR / stored_name
-        with open(dest, "wb") as out:
-            out.write(contents)
-        db.add(Attachment(
-            filename=stored_name, original_filename=file.filename,
-            mime_type=file.content_type, file_size=len(contents),
-            individual_id=individual_id,
-        ))
-
+    saved = await _save_uploads(db, files, "ind", individual_id=individual_id)
+    _audit_upload(db, user, request, ind, saved)
     db.commit()
     return RedirectResponse(url=f"/individuals/{individual_id}", status_code=302)
 
@@ -2968,6 +3070,9 @@ async def ffl_directory_import(
         msg = f"Replaced directory: {added} FFL records imported ({errors} skipped)"
     else:
         msg = f"Merged directory: {added} added, {updated} updated ({errors} skipped)"
+    write_audit(db, username=user.username, action="import", entity_type="ffl_directory",
+                detail=f"{msg} from '{ffl_file.filename}'", request=request)
+    db.commit()
     return RedirectResponse(
         url=f"/settings/ffl-directory?msg={msg.replace(' ', '+')}",
         status_code=302
@@ -3229,6 +3334,7 @@ async def settings_profile_update(
     # Capture prior license identity to detect a renewal
     old_number = user.ffl_number
     old_expiration = user.license_expiration
+    before = _audit_values(db, user, columns=AUDIT_PROFILE)
 
     user.full_name = form.get("full_name", user.full_name)
     user.ffl_number = f("ffl_number")
@@ -3288,16 +3394,9 @@ async def settings_profile_update(
         ))
 
     # Audit the save. Password changes are noted without any password data.
-    parts = []
-    if user.ffl_number != old_number:
-        parts.append(f"license {old_number or '(none)'} -> {user.ffl_number or '(none)'}")
-    if user.license_expiration != old_expiration:
-        parts.append(f"expiration {old_expiration or '(none)'} -> {user.license_expiration or '(none)'}")
-    if new_pw:
-        parts.append("password changed")
-    detail = "Updated profile" + (": " + "; ".join(parts) if parts else "")
-    write_audit(db, username=user.username, action="update", entity_type="profile",
-                entity_id=user.id, detail=detail, request=request)
+    write_audit_changes(db, user=user, request=request, entity_type="profile", record=user,
+                        before=before, summary="Updated profile", labels={"ffl_number": "license number"},
+                        extra=("password changed",) if new_pw else ())
 
     db.commit()
     response = RedirectResponse(url="/settings/profile?saved=1", status_code=302)
@@ -3474,10 +3573,10 @@ async def settings_users_change_role(
     new_role = form.get("role") or "read"
     if new_role not in ("read", "write", "admin"):
         new_role = "read"
-    target.role = new_role
+    old_role, target.role = target.role, new_role
     revoke_sessions(target)  # role change takes effect with a fresh sign-in
     write_audit(db, username=user.username, action="update", entity_type="user",
-                entity_id=target.id, detail=f"Changed role of '{target.username}' to {new_role}",
+                entity_id=target.id, detail=f"Changed role of '{target.username}' from {old_role} to {new_role}",
                 request=request)
     db.commit()
     return RedirectResponse(url="/settings/users?saved=1", status_code=302)

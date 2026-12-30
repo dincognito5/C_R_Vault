@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.12.0] - 2026-12-30
+
+### Added
+- **Old and new values in the audit log.** Editing a firearm, dealer,
+  individual or your profile now records each changed value, old -> new.
+  This can include personal details such as birth dates and ID numbers. Only
+  admins can open the log, but these values stay in it, and in backups, after
+  the record itself is deleted. Passwords are never recorded.
+- The audit log now also records files added to dealers and individuals,
+  deleted files, changed file descriptions, a changed main photo, FFL
+  directory imports, and a user's previous role.
+
+### Changed
+- Adding files to a firearm is recorded as "upload" with the file names,
+  instead of as an edit. Nothing is recorded if no file was accepted.
+
+### Fixed
+- Wide tables, such as the firearms list and the audit log, could stretch
+  the whole page past the edge of the screen. They now scroll on their own.
+
+### Migration
+- None. Entries made before this version keep their shorter text.
+
 ## [1.11.0] - 2026-12-30
 
 ### Added

@@ -76,7 +76,7 @@
                     <td style="font-size:12px;">
                         {% if e.action == 'login_failed' %}
                         <span class="badge badge-danger" style="font-size:10px;">{{ e.action }}</span>
-                        {% elif e.action == 'delete' %}
+                        {% elif e.action in ('delete', 'delete_file') %}
                         <span class="badge badge-danger" style="font-size:10px;">{{ e.action }}</span>
                         {% elif e.action == 'create' %}
                         <span class="badge badge-active" style="font-size:10px;">{{ e.action }}</span>
@@ -86,7 +86,7 @@
                     </td>
                     <td style="font-size:12px;">{{ e.entity_type or '-' }}</td>
                     <td style="font-size:12px;">{{ e.entity_id or '-' }}</td>
-                    <td style="font-size:12px;">{{ e.detail or '-' }}</td>
+                    <td style="font-size:12px; min-width:260px; white-space:pre-line; overflow-wrap:anywhere;">{{ e.detail or '-' }}</td>
                     <td style="font-size:12px; white-space:nowrap;">{{ e.ip_address or '-' }}</td>
                 </tr>
                 {% endfor %}
@@ -102,8 +102,9 @@
 
 <div class="text-muted" style="font-size:11px; line-height:1.6;">
     The audit log records logins, failed login attempts, and create / update / delete
-    actions on firearms, FFLs, individuals, and users, plus admin actions such as
-    database restores and SQL patches. Entries are append-only and are included in
+    actions on firearms, FFLs, individuals, their files, and users, plus admin actions such as
+    database restores and SQL patches. Edits show each changed value as old -> new
+    (since v1.12.0), which can include personal details. Entries are append-only and are included in
     database backups.
 </div>
 
