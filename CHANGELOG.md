@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.11.0] - 2026-12-30
+
+### Added
+- **Delete automatic backups** from Settings -> Backup & Restore: tick them
+  and click Delete Selected. Photos and documents that another backup needs
+  are kept, and so is at least one backup. Admins only, and recorded in the
+  audit log.
+
+### Fixed
+- If a network share dropped out while old backups were being cleaned up,
+  the stored photos and documents could be mistaken for unused and removed.
+
+### Migration
+- None.
+
 ## [1.10.1] - 2026-12-30
 
 ### Fixed

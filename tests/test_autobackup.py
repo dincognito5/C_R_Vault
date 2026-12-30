@@ -471,6 +471,110 @@ def test_restore_needs_confirmation_and_a_real_backup(dirs, login, restored):
     assert r.status_code == 404 and restored == []
 
 
+# ── Deleting backups ──────────────────────────────────────────────────────────
+
+def delete(client, *names):
+    """Post the delete form; return the page the user ends up on."""
+    r = client.post("/settings/backup/auto/delete", data={"name": list(names)})
+    return client.get(r.headers["location"]).text if r.status_code == 302 else r.text
+
+
+def names_in(folder):
+    return [n for n, _ in ab.list_backups(folder)]
+
+
+def test_deleting_a_backup_keeps_what_the_others_need(dirs, clock, login, tmp_path):
+    backups, uploads = dirs
+    first = backup(backups)["file"]
+    (uploads / "old.jpg").write_bytes(b"only in the second")
+    clock(days=1)
+    second = backup(backups)["file"]
+    (uploads / "old.jpg").unlink()
+    clock(days=1)
+    third = backup(backups)["file"]
+    assert len(stored(backups)) == 2
+    before = audit_count("delete")
+    assert "Deleted 1 backup" in delete(login(), second)
+    assert names_in(backups) == [third, first]
+    assert len(stored(backups)) == 1          # old.jpg is gone, the shared photo is not
+    for name in (first, third):
+        assert ab.build_full_zip(backups, name, tmp_path / "z.zip") == []
+    assert audit_count("delete") == before + 1
+    with SessionLocal() as db:
+        entry = db.query(AuditLog).filter(AuditLog.action == "delete").order_by(AuditLog.id.desc()).first()
+        assert second in entry.detail and entry.entity_type == "backup"
+
+
+def test_several_can_be_deleted_but_never_all(dirs, clock, login):
+    made = []
+    for _ in range(3):
+        made.append(backup(dirs[0])["file"])
+        clock(days=1)
+    client = login()
+    assert "At least one backup must be kept" in delete(client, *made)
+    assert len(names_in(dirs[0])) == 3
+    assert "Deleted 2 backups" in delete(client, *made[:2])
+    assert names_in(dirs[0]) == made[2:]
+    assert "At least one backup must be kept" in delete(client, made[2])
+    assert names_in(dirs[0]) == made[2:]
+
+
+@pytest.mark.parametrize("bad", [ab.STATE_FILE, "../uploads/photo.jpg", ab.FILE_STORE, "",
+                                 "crvault_auto_20200101_000000.sql"])
+def test_only_listed_backups_can_be_deleted(dirs, clock, login, bad):
+    made = [backup(dirs[0])["file"]]
+    clock(days=1)
+    made.append(backup(dirs[0])["file"])
+    delete(login(), made[0], bad)
+    assert sorted(names_in(dirs[0])) == made  # one bad name: nothing is deleted
+    assert (dirs[0] / ab.STATE_FILE).exists() and (dirs[1] / "photo.jpg").exists()
+    delete(login())                           # nothing selected
+    assert sorted(names_in(dirs[0])) == made
+
+
+def test_nothing_is_deleted_while_a_backup_or_restore_runs(dirs, clock, login):
+    first = backup(dirs[0])["file"]
+    clock(days=1)
+    backup(dirs[0])
+    client = login()
+    with main._backup_lock:
+        assert "already running" in delete(client, first)
+    assert len(names_in(dirs[0])) == 2
+    delete(client, first)
+    assert len(names_in(dirs[0])) == 1 and not main._backup_lock.locked()
+
+
+def test_damaged_backup_can_be_deleted_and_stored_files_stay(dirs, clock, login):
+    made = []
+    for _ in range(3):
+        made.append(backup(dirs[0])["file"])
+        clock(days=1)
+    for name in made[:2]:
+        (dirs[0] / name).write_bytes(b"damaged")
+    (dirs[0] / ab.FILE_STORE / "ab").mkdir()
+    (dirs[0] / ab.FILE_STORE / "ab" / ("ab" * 32)).write_bytes(b"maybe needed by the damaged one")
+    client = login()
+    assert "could not be cleaned up" in delete(client, made[0])
+    assert names_in(dirs[0]) == [made[2], made[1]] and len(stored(dirs[0])) == 2
+    delete(client, made[1])                   # now every list can be read
+    assert len(stored(dirs[0])) == 1
+
+
+def test_a_share_that_drops_out_never_causes_deletions(dirs, monkeypatch):
+    backup(dirs[0])
+    real, folder = ab.Path.iterdir, dirs[0]
+
+    def iterdir(self):
+        if self == folder:
+            raise OSError("share dropped out")
+        return real(self)
+    monkeypatch.setattr(ab.Path, "iterdir", iterdir)
+    with pytest.raises(OSError):
+        ab._prune(folder, 14, "x", NOW)
+    monkeypatch.undo()
+    assert len(stored(folder)) == 1
+
+
 # ── Failures are reported once, and always reported ───────────────────────────
 
 def test_repeated_failures_are_audited_once(dirs, app_client, monkeypatch):
@@ -554,5 +658,6 @@ def test_automatic_backups_are_admin_only(dirs, login):
     assert writer.post("/settings/backup/auto/run").status_code == 403
     assert writer.post("/settings/backup/auto/restore",
                        data={"name": name, "confirm": "RESTORE"}).status_code == 403
+    assert writer.post("/settings/backup/auto/delete", data={"name": name}).status_code == 403
     assert "secret detail" not in writer.get("/").text
     assert json.loads((dirs[0] / ab.STATE_FILE).read_text())["status"]["ok"] is False

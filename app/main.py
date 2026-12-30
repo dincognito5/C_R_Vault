@@ -257,7 +257,7 @@ async def lifespan(_app: FastAPI):
     stop.set()
 
 
-app = FastAPI(title="C&R Vault", version="1.10.1", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.11.0", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -2501,6 +2501,33 @@ def restore_auto_backup(request: Request, user: User = Depends(get_current_user)
             tmp.unlink(missing_ok=True)
 
     return _start_background_restore(background)
+
+
+@app.post("/settings/backup/auto/delete")
+def delete_auto_backups(request: Request, db: Session = Depends(get_db),
+                        user: User = Depends(get_current_user),
+                        name: list[str] = Form([])):
+    """Delete the selected automatic backups (admin only)."""
+    require_admin(user)
+
+    def back(kind, text):
+        return RedirectResponse(url=f"/settings/backup?{kind}={quote(text)}", status_code=302)
+
+    # A running backup or restore may be using the files.
+    if not _backup_lock.acquire(blocking=False):
+        return back("error", "A backup or restore is already running. Nothing was deleted.")
+    try:
+        deleted, freed, trouble = autobackup.delete_backups(_backup_folder(), name)
+    except (ValueError, RuntimeError) as e:  # RuntimeError: the drive is unplugged
+        return back("error", str(e))
+    finally:
+        _backup_lock.release()
+    text = f"Deleted {len(deleted)} backup{'' if len(deleted) == 1 else 's'} ({freed / 1024**2:.1f} MB freed)."
+    if deleted:
+        write_audit(db, username=user.username, action="delete", entity_type="backup",
+                    detail=f"Deleted automatic backups: {', '.join(deleted)}", request=request)
+        db.commit()
+    return back("error", f"{text} {trouble}") if trouble else back("msg", text)
 
 
 @app.get("/settings/backup")

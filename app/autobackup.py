@@ -530,12 +530,56 @@ def _prune(folder: Path, keep_days: int, newest: str, now: datetime) -> None:
         if name not in keep:
             (folder / name).unlink(missing_ok=True)
 
-    # If any list can't be read, this raises and no stored file is removed.
-    used = {e["sha256"] for name, _ in list_backups(folder) if name.endswith(".snapshot")
-            for e in read_file_list(folder / name)}
+    _remove_unused_files(folder)
+
+
+def _remove_unused_files(folder: Path) -> int:
+    """Remove stored files that no backup uses any more; return the bytes freed.
+
+    If the folder or any backup's file list can't be read, this raises and no
+    stored file is removed. That is why it doesn't use list_backups(), which
+    returns an empty list for an unreachable folder.
+    """
+    used = {e["sha256"] for p in list(folder.iterdir())
+            if NAME_RE.match(p.name) and p.name.endswith(".snapshot")
+            for e in read_file_list(p)}
+    freed = 0
     for f in _stored_files(folder):
         if f.name not in used:
+            size = f.stat().st_size
             f.unlink(missing_ok=True)
+            freed += size
+    return freed
+
+
+def delete_backups(folder: Path, names: list) -> tuple:
+    """Delete the chosen backups, then stored files that only they used.
+
+    Returns (names deleted, bytes freed, problem or None). Raises ValueError,
+    with nothing deleted, unless every name is a backup in this folder and at
+    least one other backup remains.
+    """
+    sizes = dict(list_backups(folder))
+    names = sorted(set(names))
+    if not names:
+        raise ValueError("Select the backups to delete first.")
+    if any(name not in sizes for name in names):
+        raise ValueError("The list of backups has changed. Nothing was deleted; check it and try again.")
+    if len(names) == len(sizes):
+        raise ValueError("At least one backup must be kept. Nothing was deleted.")
+    deleted, freed = [], 0
+    try:
+        for name in names:
+            (folder / name).unlink(missing_ok=True)
+            deleted.append(name)
+            freed += sizes[name]
+    except OSError as e:
+        return deleted, freed, f"{name} could not be deleted: {e.strerror or e}"
+    try:
+        freed += _remove_unused_files(folder)
+    except Exception as e:
+        return deleted, freed, f"Photos and documents that only they used could not be cleaned up: {e}"
+    return deleted, freed, None
 
 
 def run(find_folder: Callable[[], Path], upload_dir: Path, dump_database: Callable[[], bytes],

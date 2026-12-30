@@ -122,19 +122,27 @@
     <form method="post" action="/settings/backup/auto/run" style="margin-top:12px;">
         <button type="submit" class="btn btn-secondary">Back Up Now</button>
     </form>
-    {% if auto_status.ok and auto_status.message %}
+    {% if auto_status.ok and auto_status.message and auto_status.file in auto_backups | map(attribute=0) %}
     <p class="text-muted" style="font-size:13px; margin-top:14px;">{{ auto_status.message }}</p>
     {% endif %}
     {% if auto_backups %}
     <p style="font-size:13px; margin-top:14px;"><strong>{{ auto_backups | length }} backup{{ '' if auto_backups | length == 1 else 's' }},
         {{ (auto_used / 1048576) | round(1) }} MB in total.</strong>
         <span class="text-muted">Photos and documents are stored once and shared between backups. Click one to download it as a complete backup.</span></p>
-    <ul style="font-size:13px; line-height:2; padding-left:20px; margin-top:6px; max-height:260px; overflow-y:auto;">
-        {% for name, _ in auto_backups %}
-        <li><a href="/settings/backup/auto/{{ name }}" class="text-accent">{{ name.rsplit('.', 1)[0] }}</a>
-            <span class="text-muted">({{ 'database only' if name.endswith('.sql') else 'database + files' }})</span></li>
-        {% endfor %}
-    </ul>
+    <form method="post" action="/settings/backup/auto/delete" onsubmit="return confirmDelete(this)">
+        <ul style="font-size:13px; line-height:2; list-style:none; padding-left:0; margin-top:6px; max-height:260px; overflow-y:auto;">
+            {% for name, _ in auto_backups %}
+            <li>{% if auto_backups | length > 1 %}<input type="checkbox" name="name" value="{{ name }}" aria-label="Select {{ name.rsplit('.', 1)[0] }}"
+                       style="width:15px;height:15px;accent-color:var(--accent);vertical-align:middle;margin-right:8px;">{% endif %}
+                <a href="/settings/backup/auto/{{ name }}" class="text-accent">{{ name.rsplit('.', 1)[0] }}</a>
+                <span class="text-muted">({{ 'database only' if name.endswith('.sql') else 'database + files' }})</span></li>
+            {% endfor %}
+        </ul>
+        {% if auto_backups | length > 1 %}
+        <div style="margin-top:10px;"><button type="submit" class="btn btn-danger">Delete Selected</button>
+            <span class="text-muted" style="font-size:13px;">Can't be undone. At least one backup is always kept.</span></div>
+        {% endif %}
+    </form>
     <form method="post" action="/settings/backup/auto/restore" style="margin-top:14px;"
           onsubmit="return document.getElementById('auto-confirm').value === 'RESTORE'
                     || (alert('Type RESTORE to confirm.'), false)">
@@ -294,6 +302,14 @@
 </div>
 
 <script>
+function confirmDelete(form) {
+    var total = form.querySelectorAll('input[name=name]').length;
+    var n = form.querySelectorAll('input[name=name]:checked').length;
+    if (n === 0) { alert('Select the backups to delete first.'); return false; }
+    if (n === total) { alert('At least one backup must be kept. Clear one of the boxes.'); return false; }
+    return confirm('Permanently delete ' + n + (n === 1 ? ' backup' : ' backups') + '? This cannot be undone.');
+}
+
 // Show server times in the viewer's own time zone
 document.querySelectorAll('[data-time]').forEach(function(el) {
     var t = new Date(el.getAttribute('data-time'));
