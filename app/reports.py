@@ -199,6 +199,33 @@ def dest_address(firearm: Firearm) -> str:
                           firearm.disposed_to_ffl or firearm.disposed_to_individual)
 
 
+def dest_birth_date(firearm: Firearm):
+    """Return the date of birth of a recipient without a license, if known.
+
+    The rule asks for it only for non-licensees, so dealers give None.
+    """
+    if firearm.disposed_to_ffl:
+        return None
+    ind = firearm.disposed_to_individual
+    return firearm.disposed_to_birth_date or (ind.date_of_birth if ind else None)
+
+
+def dest_identification(firearm: Firearm) -> str:
+    """Return how a recipient without a license was identified.
+
+    An ID noted on the firearm wins. Otherwise it is the driver's license on
+    the linked individual's record. Dealers give an empty string.
+    """
+    if firearm.disposed_to_ffl:
+        return ""
+    if firearm.disposed_to_identification:
+        return firearm.disposed_to_identification
+    ind = firearm.disposed_to_individual
+    if ind and ind.dl_number:
+        return " ".join(filter(None, ["Driver's license", ind.dl_state, ind.dl_number]))
+    return ""
+
+
 def generate_ad_record(
     firearms: List[Firearm],
     user: User,
@@ -222,6 +249,7 @@ def generate_ad_record(
     rows_html = ""
     for i, f in enumerate(firearms, 1):
         disposed_class = ' class="disposed"' if f.date_disposed else ""
+        born = dest_birth_date(f)
         rows_html += f"""
         <tr{disposed_class}>
             <td>{_e(f.item_number)}</td>
@@ -236,6 +264,8 @@ def generate_ad_record(
             <td>{f.date_disposed.strftime('%m/%d/%Y') if f.date_disposed else ''}</td>
             <td>{_e(_dest_name(f))}</td>
             <td>{_e(dest_address(f))}</td>
+            <td>{born.strftime('%m/%d/%Y') if born else ''}</td>
+            <td>{_e(dest_identification(f))}</td>
             <td>{_e(f.notes)}</td>
         </tr>"""
 
@@ -285,6 +315,8 @@ def generate_ad_record(
                     <th>Date Disposed</th>
                     <th>Disposed To</th>
                     <th>Disposed To Address</th>
+                    <th>Date of Birth (if no FFL)</th>
+                    <th>ID (if no FFL)</th>
                     <th>Notes</th>
                 </tr>
             </thead>

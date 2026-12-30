@@ -66,7 +66,7 @@ from app.auth import (
 )
 from app.reports import (
     generate_ad_record, generate_insurance_report, generate_firearm_summary,
-    source_address, dest_address,
+    source_address, dest_address, dest_birth_date, dest_identification,
 )
 
 from dotenv import load_dotenv
@@ -251,7 +251,7 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="C&R Vault", version="1.8.4", lifespan=lifespan)
+app = FastAPI(title="C&R Vault", version="1.8.5", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
 templates = Jinja2Templates(directory="app/templates")
 
@@ -841,8 +841,13 @@ def _read_firearm_form(db: Session, form, exclude_id: Optional[int] = None) -> t
         values[key] = f(key) or None
     # Addresses are only submitted for an "Other" source or recipient. For a
     # linked dealer or individual, the address on their own record is used.
+    # The date of birth and ID are for recipients without a license.
+    if "disposed_to_birth_date" in form:
+        values["disposed_to_birth_date"] = _form_date(
+            form, "disposed_to_birth_date", "Recipient Date of Birth", errors)
     for key, label in (("acquired_from_address", "Acquired From Address"),
-                       ("disposed_to_address", "Disposed To Address")):
+                       ("disposed_to_address", "Disposed To Address"),
+                       ("disposed_to_identification", "Identification")):
         if key in form:
             values[key] = f(key) or None
             limit = getattr(Firearm, key).type.length
@@ -855,7 +860,8 @@ def _read_firearm_form(db: Session, form, exclude_id: Optional[int] = None) -> t
     if exclude_id is None and not f("date_disposed") and any(
             values.get(k) is not None for k in (
                 "disposition_type", "disposed_to_ffl_id", "disposed_to_individual_id",
-                "disposed_to_name", "disposed_to_address", "disposition_price")):
+                "disposed_to_name", "disposed_to_address", "disposed_to_birth_date",
+                "disposed_to_identification", "disposition_price")):
         errors.append("Date Disposed is required to record a disposition.")
     return values, errors
 
@@ -863,13 +869,15 @@ def _read_firearm_form(db: Session, form, exclude_id: Optional[int] = None) -> t
 def _apply_firearm_values(firearm: Firearm, values: dict) -> None:
     """Copy the values from _read_firearm_form() onto a firearm.
 
-    A stored address that wasn't submitted is kept, unless the person or
-    dealer it belongs to has changed.
+    A stored address, date of birth or ID that wasn't submitted is kept,
+    unless the person or dealer it belongs to has changed.
     """
-    for prefix in ("acquired_from", "disposed_to"):
+    for prefix, details in (("acquired_from", ("address",)),
+                            ("disposed_to", ("address", "birth_date", "identification"))):
         who = [f"{prefix}_{part}" for part in ("ffl_id", "individual_id", "name")]
         if any(getattr(firearm, k) != values[k] for k in who):
-            setattr(firearm, f"{prefix}_address", None)
+            for detail in details:
+                setattr(firearm, f"{prefix}_{detail}", None)
     for key, value in values.items():
         setattr(firearm, key, value)
 
@@ -928,6 +936,8 @@ def firearm_detail(
         "firearm": firearm,
         "source_address": source_address(firearm),
         "dest_address": dest_address(firearm),
+        "dest_birth_date": dest_birth_date(firearm),
+        "dest_identification": dest_identification(firearm),
     })
 
 

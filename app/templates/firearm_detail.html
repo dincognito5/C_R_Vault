@@ -124,6 +124,16 @@
             <div class="value">{{ dest_address }}</div>
         </div>
         {% endif %}
+        {% if not firearm.disposed_to_ffl %}
+        <div class="detail-item">
+            <label>Recipient Date of Birth</label>
+            <div class="value">{{ dest_birth_date.strftime('%m/%d/%Y') if dest_birth_date else 'Not recorded' }}</div>
+        </div>
+        <div class="detail-item">
+            <label>Recipient Identification</label>
+            <div class="value">{{ dest_identification or 'Not recorded' }}</div>
+        </div>
+        {% endif %}
         {% if firearm.disposition_price %}
         <div class="detail-item">
             <label>Disposition Price</label>

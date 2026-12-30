@@ -6,7 +6,8 @@
    anything else in it is filled in, so saving again can't silently clear it. #}
 {% set show_disposition = is_edit and (firearm.date_disposed or (errors and (
     firearm.disposition_type or firearm.disposed_to_ffl_id or firearm.disposed_to_individual_id
-    or firearm.disposed_to_name or firearm.disposed_to_address or firearm.disposition_price))) %}
+    or firearm.disposed_to_name or firearm.disposed_to_address or firearm.disposed_to_birth_date
+    or firearm.disposed_to_identification or firearm.disposition_price))) %}
 {% block title %}{% if is_saved %}Edit {{ firearm.manufacturer }} {{ firearm.model }}{% else %}Add Firearm{% endif %}{% endblock %}
 {% block page_title %}{% if is_saved %}Edit Firearm{% else %}Add Firearm{% endif %}{% endblock %}
 {% block topbar_actions %}
@@ -230,6 +231,18 @@
                     <label style="margin-top:8px;">Address</label>
                     <input type="text" name="disposed_to_address" maxlength="400" placeholder="Street, city, state, ZIP"
                            value="{{ firearm.disposed_to_address or '' if is_edit else '' }}">
+                    <label style="margin-top:8px;">Date of Birth (if no FFL)</label>
+                    <input type="date" name="disposed_to_birth_date"
+                           value="{{ firearm.disposed_to_birth_date.isoformat() if (is_edit and firearm.disposed_to_birth_date) else '' }}">
+                </div>
+                <div id="disp-id" class="form-group" style="display:none;">
+                    <label>Identification (if no FFL)</label>
+                    <input type="text" name="disposed_to_identification" maxlength="200"
+                           placeholder="e.g. Driver's license OH AB123456"
+                           value="{{ firearm.disposed_to_identification or '' if is_edit else '' }}">
+                    <span id="disp-id-hint" class="text-muted" style="font-size:11px;margin-top:4px;display:none;">
+                        Leave blank to use the driver's license on their record.
+                    </span>
                 </div>
             </div>
             </fieldset>
@@ -959,7 +972,7 @@ function setDispSource(type) {
     var fieldMap = {
         'ffl':        ['disposed_to_ffl_id'],
         'individual': ['disposed_to_individual_id'],
-        'other':      ['disposed_to_name', 'disposed_to_address']
+        'other':      ['disposed_to_name', 'disposed_to_address', 'disposed_to_birth_date']
     };
     ['ffl','individual','other'].forEach(function(t) {
         var div = document.getElementById('disp-' + t);
@@ -971,6 +984,12 @@ function setDispSource(type) {
             if (field) field.disabled = !show;
         });
     });
+    // An ID is recorded for anyone who isn't a dealer
+    var needsId = type !== 'ffl';
+    var idDiv = document.getElementById('disp-id');
+    idDiv.style.display = needsId ? 'flex' : 'none';
+    idDiv.querySelector('[name="disposed_to_identification"]').disabled = !needsId;
+    document.getElementById('disp-id-hint').style.display = type === 'individual' ? 'block' : 'none';
 }
 
 {% if show_disposition %}

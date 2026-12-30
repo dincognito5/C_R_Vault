@@ -89,6 +89,7 @@ def _firearm(**over):
         acquired_from_name='<link rel="attachment" href="file:///proc/self/environ">',
         acquired_from_address=None, disposed_to_ffl=None, disposed_to_individual=None,
         disposed_to_name=None, disposed_to_address=None,
+        disposed_to_birth_date=None, disposed_to_identification="<x>",
         notes="<img src=http://169.254.169.254/>", attachments=[],
         acquisition_price=100.0, current_value=200.0, condition="<i>Good</i>",
         is_active=True, is_nfa=False, is_curio_relic=True, cr_eligibility_note="<u>50y</u>",

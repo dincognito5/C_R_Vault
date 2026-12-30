@@ -239,7 +239,8 @@ EVERY_FIELD = {
     "condition_notes": "Fine", "current_value": "300", "last_valued_date": "2026-02-02",
     "location": "Safe", "listing_url": "https://example.com/1", "notes": "Hello",
     "date_disposed": "2026-03-04", "disposition_type": "Sale", "disposition_price": "350",
-    "disposed_to_name": "Sam Sample",
+    "disposed_to_name": "Sam Sample", "disposed_to_birth_date": "1970-01-02",
+    "disposed_to_identification": "Passport 000",
 }
 
 
@@ -326,7 +327,8 @@ def ad_record(db, monkeypatch):
         user = SimpleNamespace(username="u", full_name="U", ffl_number="", phone="")
         html = reports.generate_ad_record([db.get(Firearm, fid)], user).decode("utf-8")
         row = re.findall(r"<td>(.*?)</td>", html, re.S)
-        return {"from": row[7], "from_address": row[8], "to": row[10], "to_address": row[11]}
+        return {"from": row[7], "from_address": row[8], "to": row[10], "to_address": row[11],
+                "birth_date": row[12], "identification": row[13]}
     return cells
 
 
@@ -372,3 +374,85 @@ def test_address_does_not_follow_a_changed_source(client, db, ad_record):
 def test_too_long_address_is_a_form_error(client, db):
     r = client.post("/firearms/new", data=_firearm(acquired_from_address="x" * 401))
     assert r.status_code == 400 and "at most 400" in r.text
+
+
+# ── Date of birth and identification of a non-licensee ───────────────────────
+
+SOLD = {"date_disposed": "2026-03-04", "disposition_type": "Sale"}
+
+
+def test_ad_record_identifies_a_linked_individual(client, db, ad_record):
+    r = client.post("/individuals/new", data={
+        "first_name": "Pat", "last_name": "Example", "date_of_birth": "1970-01-02",
+        "dl_number": "FAKE123", "dl_state": "OH"})
+    pid = r.headers["location"].rsplit("/", 1)[1]
+    fid = _add(client, disposed_to_individual_id=pid, **SOLD)
+    row = ad_record(fid)
+    assert (row["birth_date"], row["identification"]) == ("01/02/1970", "Driver's license OH FAKE123".replace("'", "&#x27;"))
+    page = client.get(f"/firearms/{fid}").text
+    assert "01/02/1970" in page and "OH FAKE123" in page
+    # Another kind of ID noted on the firearm is printed instead.
+    data = _firearm(disposed_to_individual_id=pid, disposed_to_identification="Passport 000", **SOLD)
+    assert client.post(f"/firearms/{fid}/edit", data=data).status_code == 302
+    assert ad_record(fid)["identification"] == "Passport 000"
+
+
+def test_ad_record_identifies_an_other_recipient(client, db, ad_record):
+    entry = {"disposed_to_name": "Sam", "disposed_to_birth_date": "1980-05-06",
+             "disposed_to_identification": "Passport 000", **SOLD}
+    fid = _add(client, **entry)
+    row = ad_record(fid)
+    assert (row["birth_date"], row["identification"]) == ("05/06/1980", "Passport 000")
+    page = client.get(f"/firearms/{fid}/edit").text
+    assert 'value="1980-05-06"' in page and 'value="Passport 000"' in page
+
+
+def test_identity_details_do_not_follow_a_changed_recipient(client, db, ad_record):
+    fid = _add(client, disposed_to_name="Sam", disposed_to_birth_date="1980-05-06",
+               disposed_to_identification="Passport 000", **SOLD)
+    pid = _party(client, "ffls")
+    data = _firearm(disposed_to_ffl_id=pid, **SOLD)
+    assert client.post(f"/firearms/{fid}/edit", data=data).status_code == 302
+    row = ad_record(fid)
+    assert (row["birth_date"], row["identification"]) == ("", "")
+    saved = db.get(Firearm, fid)
+    assert saved.disposed_to_birth_date is None and saved.disposed_to_identification is None
+
+
+def test_missing_identity_details_are_flagged_on_the_firearm_page(client, db):
+    fid = _add(client, disposed_to_name="Sam", **SOLD)
+    assert client.get(f"/firearms/{fid}").text.count("Not recorded") == 2
+    dealer = _add(client, item_number="0002", disposed_to_ffl_id=_party(client, "ffls"), **SOLD)
+    assert "Not recorded" not in client.get(f"/firearms/{dealer}").text
+
+
+@pytest.mark.parametrize("entry,message", [
+    ({"disposed_to_birth_date": "1980-02-31", **SOLD}, "valid date"),
+    ({"disposed_to_identification": "x" * 201, **SOLD}, "at most 200"),
+    ({"disposed_to_identification": "Passport 000"}, "Date Disposed is required")])
+def test_bad_identity_details_are_form_errors(client, db, entry, message):
+    r = client.post("/firearms/new", data=_firearm(**entry))
+    assert r.status_code == 400 and message in r.text
+    assert db.query(Firearm).count() == 0
+
+
+def test_identity_columns_are_added_to_an_existing_database(tmp_path):
+    from sqlalchemy import create_engine, inspect, text
+    from app.database import add_missing_columns
+    engine = create_engine(f"sqlite:///{(tmp_path / 'old.db').as_posix()}")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE firearms (id INTEGER PRIMARY KEY)"))
+    add_missing_columns(engine)
+    names = {c["name"] for c in inspect(engine).get_columns("firearms")}
+    engine.dispose()
+    assert {"disposed_to_birth_date", "disposed_to_identification"} <= names
+
+
+def test_share_list_never_shows_identity_details(client, db):
+    _add(client, **EVERY_FIELD)
+    cols = [("cols", k) for k in (*main.SHARE_OPTIONAL, "disposed_to_birth_date",
+                                  "disposed_to_identification")]
+    for fmt in ("csv", "text"):
+        r = client.get("/reports/share-list", params=[("fmt", fmt), ("include_disposed", "true"), *cols])
+        assert "Testmaker" in r.text
+        assert "1970" not in r.text and "Passport" not in r.text and "Sam Sample" not in r.text

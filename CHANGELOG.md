@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ---
 
+## [1.8.5] - 2026-12-30
+
+### Added
+- The A&D record has two new columns, **Date of Birth** and **ID**, which
+  27 CFR 478.125(f) requires when a collector transfers a firearm to a person
+  without a license. For a linked individual they come from the date of birth
+  and driver's license on their record. They stay blank for dealers.
+- The firearm form has a date of birth field for an "Other" recipient, and an
+  identification field for "Other" and individual recipients. Use it for a
+  passport or any other ID.
+- The firearm page shows both, or "Not recorded" if one is missing. **Check
+  firearms you have transferred to people without a license.**
+
+### Changed
+- The A&D record PDF can now contain dates of birth and driver's license
+  numbers. Store and share it with care. The shareable list never includes
+  them.
+
+### Fixed
+- The User Manual cited the dealers' paragraph, 478.125(e), and gave an
+  incorrect list of what a collector must record for a disposition.
+
+### Migration
+- None needed. Two columns are added to the `firearms` table automatically at
+  startup.
+
+---
+
 ## [1.8.4] - 2026-12-30
 
 ### Added

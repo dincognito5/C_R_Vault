@@ -211,6 +211,10 @@ class Firearm(Base):
     disposed_to_individual_id  = Column(Integer, ForeignKey("individuals.id"), nullable=True)
     disposed_to_name           = Column(String(200))
     disposed_to_address        = Column(String(400))
+    # Required for a recipient without a license (27 CFR 478.125(f)). For a
+    # linked individual, both default to the details on their own record.
+    disposed_to_birth_date     = Column(Date, nullable=True)
+    disposed_to_identification = Column(String(200))   # e.g. "Passport 123"
     disposition_price          = Column(Float, nullable=True)
 
     # ── NFA-Specific Fields ───────────────────────────────────────────────────
